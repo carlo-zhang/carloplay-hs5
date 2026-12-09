@@ -88,8 +88,8 @@ android {
         applicationId = "com.shihab.diplay"
         minSdk = 28
         targetSdk = diplayAndroidApi
-        versionCode = 44
-        versionName = "0.2.23-HS5-CarloCar"
+        versionCode = 45
+        versionName = "0.1"
 
     }
 
@@ -132,7 +132,7 @@ android {
 
     buildTypes {
         debug {
-            versionNameSuffix = "-test"
+            versionNameSuffix = if (carlocarOptimize) "" else "-test"
             // Vehicle-test deliveries may opt into the same R8/resource shrinking used by the
             // compact FAW builds while ordinary debug builds retain readable stack traces.
             optimization {
