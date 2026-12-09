@@ -1,0 +1,23 @@
+# Add project specific R8 rules here.
+# AGP will combine all keep rule files in src/main/keepRules to pass to R8
+#
+# For more details, see
+#   https://d.android.com/r/tools/r8/keep-rules
+
+# If your project uses WebView with JS, uncomment the following
+# and specify the fully qualified class name to the JavaScript interface
+# class:
+#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
+#   public *;
+#}
+
+# Keep Android/JNI entry points while allowing all implementation names and control flow to be
+# optimized. Manifest components are retained automatically by the Android Gradle plugin.
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+
+# Remove source-file names and line tables from protected deliveries. Runtime diagnostics use
+# explicit connection-stage messages and do not rely on readable Java stack traces.
+-renamesourcefileattribute SourceFile
+-keepattributes RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod
