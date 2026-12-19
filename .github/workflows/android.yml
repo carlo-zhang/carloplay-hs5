@@ -30,6 +30,8 @@ jobs:
           --tests com.shilapi.xcertplay.airplay.CarPlayTelephonyButtonTest
           --tests com.shilapi.xcertplay.media.AudioChannelMappingTest
           --tests com.shilapi.xcertplay.media.NavigationDuckingTest
+          --tests com.shilapi.xcertplay.media.CallMicrophoneGainTest
+          --tests com.shilapi.xcertplay.orchestration.FactoryAudioProfileTest
           --tests com.shilapi.xcertplay.media.TelephonyMicrophoneTest
           --tests com.shilapi.xcertplay.media.MicrophoneCaptureStatsTest
           --tests com.shilapi.xcertplay.airplay.AirPlayInfoPlistTest

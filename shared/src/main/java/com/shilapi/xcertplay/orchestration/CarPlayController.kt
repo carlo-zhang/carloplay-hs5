@@ -8,9 +8,11 @@ import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
@@ -180,6 +182,68 @@ class CarPlayController(
         SamePhoneA2dpHandoff(appContext, bluetoothAdapter) { message -> debugLog(message) }
     private val samePhoneHfpHandoff =
         SamePhoneHfpHandoff(appContext, bluetoothAdapter) { message -> debugLog(message) }
+    private var watchingProfiles = false
+    private val profileReceiver = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(context: Context, intent: Intent) {
+            val device = wirelessBluetoothDevice ?: return
+            if (closed || activeSession == null) return
+            val profile = runCatching {
+                val remote = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                FactoryAudioProfile.reconnected(intent.action,
+                    intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1) == BluetoothProfile.STATE_CONNECTED,
+                    remote == device)
+            }.getOrNull() ?: return
+            checkFactoryAudio(device, profile)
+        }
+    }
+
+    @Synchronized
+    private fun watchFactoryAudio(enable: Boolean) {
+        if (watchingProfiles == enable) return
+        if (!enable) {
+            runCatching { appContext.unregisterReceiver(profileReceiver) }
+            watchingProfiles = false
+            return
+        }
+        if (closed || activeSession == null || wirelessBluetoothDevice == null) return
+        val filter = IntentFilter().apply {
+            FactoryAudioProfile.entries.forEach { addAction(it.action) }
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                appContext.registerReceiver(profileReceiver, filter, Manifest.permission.BLUETOOTH_PRIVILEGED,
+                    null, Context.RECEIVER_EXPORTED)
+            } else {
+                appContext.registerReceiver(profileReceiver, filter, Manifest.permission.BLUETOOTH_PRIVILEGED, null)
+            }
+            watchingProfiles = true
+        }.onFailure { debugLog("Audio: HFP/A2DP reconnect listener unavailable") }
+    }
+
+    // CarPlay provides a call stream, not the name of the calling app. Also check at call
+    // start on firmware that does not announce factory Bluetooth profile reconnections.
+    fun onCarPlayCallStarted() {
+        val device = wirelessBluetoothDevice ?: return
+        val session = activeSession ?: return
+        mainHandler.post {
+            if (activeSession === session) checkFactoryAudio(device, null)
+        }
+    }
+
+    @Synchronized
+    private fun checkFactoryAudio(device: BluetoothDevice, profile: FactoryAudioProfile?) {
+        if (closed || activeSession == null || config.transport != CarPlayTransport.WIRELESS ||
+            wirelessBluetoothDevice != device) return
+        debugLog("Audio: HFP/A2DP recheck reason=${profile?.name ?: "telephony"}")
+        if (profile == null || profile == FactoryAudioProfile.CALL) {
+            samePhoneHfpHandoff.handoff(device, recheck = true)
+        }
+        if (profile == null || profile == FactoryAudioProfile.MEDIA) {
+            samePhoneA2dpHandoff.handoff(device, recheck = true)
+        }
+    }
+
     private val iphoneHost = IphoneUsbHost(
         appContext,
         usbManager,
@@ -291,6 +355,7 @@ class CarPlayController(
             activeSession = session
             if (config.transport == CarPlayTransport.WIRELESS) {
                 wirelessBluetoothDevice?.let { device ->
+                    watchFactoryAudio(true)
                     samePhoneHfpHandoff.handoff(device)
                     samePhoneA2dpHandoff.handoff(device)
                 }
@@ -306,6 +371,7 @@ class CarPlayController(
                 if (activeSession === session) {
                     activeSession = null
                     if (config.transport == CarPlayTransport.WIRELESS) {
+                        watchFactoryAudio(false)
                         samePhoneHfpHandoff.restore(wirelessBluetoothDevice)
                         samePhoneA2dpHandoff.restore(wirelessBluetoothDevice)
                     }
@@ -2135,6 +2201,7 @@ class CarPlayController(
     private fun closeWirelessStack(service: CarPlayVpnService? = vpnService) {
         val selectedBluetoothDevice = wirelessBluetoothDevice
         wirelessBluetoothDevice = null
+        watchFactoryAudio(false)
         samePhoneHfpHandoff.restore(selectedBluetoothDevice)
         samePhoneA2dpHandoff.restore(selectedBluetoothDevice)
         firstTcpWatchdog?.terminate()

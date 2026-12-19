@@ -27,24 +27,27 @@ internal class SamePhoneHfpHandoff(
 
     @Volatile private var restoreRequested = false
 
-    fun handoff(device: BluetoothDevice) {
+    fun handoff(device: BluetoothDevice, recheck: Boolean = false) {
         val address = runCatching { device.address }.getOrNull() ?: return
-        if (adapter == null) return
-        if (
-            prefs.getBoolean(KEY_PENDING, false) &&
-                prefs.getString(KEY_ADDRESS, null) == address
-        ) return
+        if (adapter == null || restoreInFlight.get()) return
+        val pending = prefs.getBoolean(KEY_PENDING, false)
+        if (!FactoryAudioProfile.shouldRequest(pending, prefs.getString(KEY_ADDRESS, null) == address, recheck)) return
         if (!handoffInFlight.compareAndSet(false, true)) return
 
         restoreRequested = false
-        prefs.edit().putBoolean(KEY_PENDING, true).putString(KEY_ADDRESS, address).apply()
+        // Preserve the original restore obligation across automatic OEM reconnections.
+        if (!pending) prefs.edit().putBoolean(KEY_PENDING, true).putString(KEY_ADDRESS, address).apply()
         requestProfile(
             device = device,
             methodName = "disconnect",
             inFlight = handoffInFlight,
+            checkConnected = recheck,
+            onAlreadyDisconnected = {
+                if (!pending) prefs.edit().remove(KEY_PENDING).remove(KEY_ADDRESS).apply()
+            },
             onSuccess = { log("same-phone HFP call profile handed off to CarPlay") },
             onFailure = {
-                prefs.edit().remove(KEY_PENDING).remove(KEY_ADDRESS).apply()
+                if (!pending) prefs.edit().remove(KEY_PENDING).remove(KEY_ADDRESS).apply()
                 log("same-phone HFP handoff unavailable; factory call overlay may remain")
             },
             onComplete = {
@@ -89,6 +92,8 @@ internal class SamePhoneHfpHandoff(
         inFlight: AtomicBoolean,
         onSuccess: () -> Unit,
         onFailure: () -> Unit,
+        checkConnected: Boolean = false,
+        onAlreadyDisconnected: () -> Unit = {},
         onComplete: () -> Unit = {},
     ) {
         val finished = AtomicBoolean(false)
@@ -101,6 +106,12 @@ internal class SamePhoneHfpHandoff(
         val listener = object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
                 try {
+                    if (finished.get()) return
+                    if (checkConnected && (restoreRequested || proxy.getConnectionState(device) != BluetoothProfile.STATE_CONNECTED)) {
+                        // A call can also arrive with the factory profile already disconnected.
+                        onAlreadyDisconnected()
+                        return
+                    }
                     if (invokeDeviceMethod(proxy, methodName, device)) {
                         onSuccess()
                     } else {
@@ -119,6 +130,7 @@ internal class SamePhoneHfpHandoff(
             }
 
             override fun onServiceDisconnected(profile: Int) {
+                if (!finished.get()) onFailure()
                 finish()
             }
         }

@@ -4,6 +4,30 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class MediaAudioBufferTest {
+    @Test fun musicWaitsForDecoderWithoutRetryingVoice() {
+        var drains = 0
+        val attempts = listOf(-1, -1, 4).iterator()
+        assertEquals(4, MediaAudioBuffer.decoderInput(true, attempts::next) { drains++ })
+        assertEquals(2, drains)
+        assertEquals(-1, MediaAudioBuffer.decoderInput(false, { -1 }) { drains++ })
+        assertEquals(2, drains)
+        assertEquals(0, MediaAudioBuffer.decoderInput(true, { 0 }) { drains++ })
+        assertEquals(2, drains)
+    }
+
+    @Test fun stalledMusicDecoderDoesNotWaitForever() {
+        var attempts = 0
+        assertEquals(-1, MediaAudioBuffer.decoderInput(true, { attempts++; -1 }) {})
+        assertEquals(3, attempts)
+    }
+
+    @Test fun musicDefaultAbsorbsLongerGapsAndKeepsExplicitPresets() {
+        assertEquals(500, MediaAudioBuffer.DEFAULT_MILLIS)
+        for (ms in listOf(300, 500, 1000)) {
+            assertEquals(ms * 192, MediaAudioBuffer.plan(true, 48000, 2, 7680, ms).startBytes)
+        }
+    }
+
     @Test
     fun `music buffers the chosen delay plus headroom`() {
         // 48 kHz stereo 16-bit = 192 000 bytes/s.
@@ -35,7 +59,7 @@ class MediaAudioBufferTest {
     @Test
     fun `unknown delay falls back to the default`() {
         assertEquals(MediaAudioBuffer.DEFAULT_MILLIS, MediaAudioBuffer.sanitize(250))
-        assertEquals(57_600, MediaAudioBuffer.plan(true, 48_000, 2, 7_680, mediaMillis = 42).startBytes)
+        assertEquals(96_000, MediaAudioBuffer.plan(true, 48_000, 2, 7_680, mediaMillis = 42).startBytes)
     }
 
     @Test

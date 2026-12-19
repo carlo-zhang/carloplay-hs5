@@ -852,7 +852,7 @@ class DiPlayActivity : ComponentActivity() {
                 30..100, 100, R.string.custom_resolution_summary, { AirPlayPersistence.loadDisplayScalePercent(this) }, reconnects = true,
                 save = { AirPlayPersistence.saveDisplayScalePercent(this, it) })
             val bufferPresets = com.shilapi.xcertplay.media.MediaAudioBuffer.presets
-            choice(card, getString(R.string.music_buffer), listOf(getString(R.string.s_300_ms_default), getString(R.string.s_500_ms), getString(R.string.s_1000_ms_most_stable)),
+            choice(card, getString(R.string.music_buffer), listOf(getString(R.string.s_300_ms), getString(R.string.s_500_ms), getString(R.string.s_1000_ms_most_stable)),
                 bufferPresets.indexOf(AirPlayPersistence.loadMediaBufferMillis(this)).coerceAtLeast(0)) {
                 AirPlayPersistence.saveMediaBufferMillis(this, bufferPresets[it])
             }
@@ -893,6 +893,12 @@ class DiPlayActivity : ComponentActivity() {
                 levels.indexOf(AirPlayPersistence.navigationMusicPercent(this)), reconnects = false) {
                 AirPlayPersistence.saveNavigationMusicPercent(this, levels[it])
                 applyDucking()
+            }
+            val gains = com.shilapi.xcertplay.media.CallMicrophoneGain.levels
+            choice(card, getString(R.string.call_microphone_gain), gains.map { if (it == 0) "0 dB" else "+$it dB" },
+                gains.indexOf(AirPlayPersistence.callGainDb(this)), reconnects = false) { index ->
+                AirPlayPersistence.saveCallGainDb(this, gains[index])
+                CarPlayBackgroundSession.snapshot()?.sink?.setCallMicrophoneGainDb(gains[index])
             }
             toggle(card, getString(R.string.contrib_audio_home_toggle_audio_focus), getString(R.string.contrib_audio_home_toggle_audio_focus_desc), AirPlayPersistence.loadAudioFocusEnabled(this)) { AirPlayPersistence.saveAudioFocusEnabled(this, it) }
             if (resources.getBoolean(R.bool.config_advanced_audio_channel_mapping)) {
@@ -3243,7 +3249,8 @@ class DiPlayActivity : ComponentActivity() {
                         appendLine("Saved channels music=${AirPlayPersistence.loadMediaAudioChannel(appContext)} " +
                             "nav=${AirPlayPersistence.loadNavigationAudioChannel(appContext)} " +
                             "phone=${AirPlayPersistence.loadPhoneAudioChannel(appContext)} " +
-                            "navMusicPercent=${AirPlayPersistence.effectiveNavigationMusicPercent(appContext)}")
+                            "navMusicPercent=${AirPlayPersistence.effectiveNavigationMusicPercent(appContext)} " +
+                            "callGainDb=${AirPlayPersistence.callGainDb(appContext)}")
                         runCatching {
                             val audio = appContext.getSystemService(android.media.AudioManager::class.java)
                             if (audio != null) {

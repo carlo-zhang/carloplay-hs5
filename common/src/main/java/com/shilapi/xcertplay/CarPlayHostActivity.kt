@@ -3543,6 +3543,7 @@ class CarPlayHostActivity : ComponentActivity() {
             advancedAudioChannelMapping = advancedAudioChannelMapping,
             audioFocusEnabled = AirPlayPersistence.loadAudioFocusEnabled(this),
             navigationMusicPercent = AirPlayPersistence.effectiveNavigationMusicPercent(this),
+            callMicrophoneGainDb = AirPlayPersistence.callGainDb(this),
             mediaChannel = AirPlayPersistence.loadMediaAudioChannel(this),
             navigationChannel = AirPlayPersistence.loadNavigationAudioChannel(this),
             phoneChannel = AirPlayPersistence.loadPhoneAudioChannel(this),
@@ -3561,6 +3562,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 updateMusicReactiveAmbient()
             },
             onTelephonyAudioChanged = { active ->
+                if (active) controller?.onCarPlayCallStarted()
                 CarPlayMediaKeys.onCallChanged(active, diagnosticLog)
                 telephonyAudioActive = active
                 updateMusicReactiveAmbient()

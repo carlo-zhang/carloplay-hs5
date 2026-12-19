@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay
 
 import android.content.Context
+import com.shilapi.xcertplay.media.CallMicrophoneGain
 import com.shilapi.xcertplay.airplay.AirPlayDisplaySettings
 import com.shilapi.xcertplay.airplay.AirPlayPhysicalSizeBasis
 import com.shilapi.xcertplay.airplay.CarPlayDisplayScale
@@ -43,6 +44,7 @@ object AirPlayPersistence {
     private const val KEY_HEVC_SOFTWARE_DECODER = "hevc_software_decoder"
     private const val KEY_ADVANCED_AUDIO_CHANNEL_MAPPING = "advanced_audio_channel_mapping"
     val navigationMusicPresets = listOf(10, 30, 50, 70)
+    private const val KEY_CALL_GAIN_DB = "call_gain_db"
     private const val KEY_NAV_DUCK = "navigation_duck_enabled"
     private const val KEY_NAV_MUSIC = "navigation_music_percent"
     private const val KEY_AUDIO_FOCUS_ENABLED = "audio_focus_enabled"
@@ -188,6 +190,14 @@ object AirPlayPersistence {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_NAVIGATION_STREAM_TYPE, streamType)
             .apply()
+    }
+
+    fun callGainDb(context: Context): Int = CallMicrophoneGain.sanitize(
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_CALL_GAIN_DB, CallMicrophoneGain.DEFAULT_DB))
+
+    fun saveCallGainDb(context: Context, db: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_CALL_GAIN_DB, CallMicrophoneGain.sanitize(db)).apply()
     }
 
     fun navigationDuckingEnabled(context: Context): Boolean =

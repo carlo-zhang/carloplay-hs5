@@ -36,7 +36,7 @@ internal enum class DiagnosticLogFilter {
     companion object {
         private val error = Regex("\\b(error|fatal|exception|crash|crashed|failed|failure|FATAL_EXCEPTION)\\b|(?:^|\\s)E[/ :]|错误|异常|崩溃|失败", RegexOption.IGNORE_CASE)
         private val warning = Regex("\\b(warn|warning)\\b|(?:^|\\s)W[/ :]|警告", RegexOption.IGNORE_CASE)
-        private val calls = Regex("telephony|Phone: key|\\b(HFP|SCO)\\b|通话|接听", RegexOption.IGNORE_CASE)
+        private val calls = Regex("telephony|Phone: key|\\b(HFP|SCO|A2DP)\\b|通话|接听", RegexOption.IGNORE_CASE)
         private val audio = Regex("audio|microphone|telephony|\\b(HFP|SCO|A2DP)\\b|underrun|音频|通话", RegexOption.IGNORE_CASE)
     }
 }
@@ -50,6 +50,7 @@ internal object AudioReportSummary {
         val latest = linkedMapOf<String, String>()
         var focus = ""
         var ducking = ""
+        var decoder = ""
         var mode = ""
         var mic = ""
         for (line in lines) {
@@ -57,6 +58,7 @@ internal object AudioReportSummary {
             val fields = field.findAll(line).associate { it.groupValues[1] to it.groupValues[2].take(36) }
             fun pick(vararg keys: String) = keys.mapNotNull { key -> fields[key]?.let { "$key=$it" } }.joinToString(" ")
             if ("Audio: telephony stage=" in line) mode = pick("stage", "mode", "sco")
+            if ("Audio: decoder stats audioType=media " in line) decoder = pick("inputDroppedTotal", "retriesTotal")
             if ("Audio: navigation duck " in line) ducking = pick("musicPercent", "rampMs")
             if ("Audio: media focus " in line) focus = pick("event", "granted", "change")
             if ("Microphone: stats type=telephony" in line) mic = pick("routedDeviceType", "allSilent", "udpSent")
@@ -68,7 +70,8 @@ internal object AudioReportSummary {
                 "Audio: ready " in line -> latest[type] = "$time ready " + pick("codec", "route", "startMs")
                 "Audio: play " in line -> latest[type] = "$time play " + pick("channel", "routeType", "bytes")
                 "audio stats " in line -> latest[type] = "$time " + pick("channel", "codec", "routeType", "rx",
-                    "writtenFrames", "playbackHeadFrames", "playing", "writeErrors", "ended")
+                    "writtenFrames", "playbackHeadFrames", "playing", "writeErrors", "ended",
+                    "dropped", "underruns", "maxGapMs", "maxWriteMs", "rebuffers")
             }
             if ("failed" in line || "unavailable" in line) {
                 latest["error"] = "$time $type " + pick("stage", "error", "code", "minBufferResult")
@@ -79,6 +82,7 @@ internal object AudioReportSummary {
                 val status = latest[type] ?: if (type == "media" || type == "default") "no entry" else continue
                 appendLine("$type $status")
             }
+            if (decoder.isNotEmpty()) appendLine("media decoder $decoder")
             if (ducking.isNotEmpty()) appendLine("navigation duck $ducking")
             if (focus.isNotEmpty()) appendLine("focus $focus")
             if (mode.isNotEmpty()) appendLine("call $mode")

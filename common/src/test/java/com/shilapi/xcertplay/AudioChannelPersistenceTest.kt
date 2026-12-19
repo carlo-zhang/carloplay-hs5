@@ -39,6 +39,19 @@ class AudioChannelPersistenceTest {
         assertEquals(30, AirPlayPersistence.navigationMusicPercent(context))
     }
 
+    @Test fun gainAndBufferPresetsSurviveAnUpgrade() {
+        assertEquals(6, AirPlayPersistence.callGainDb(context))
+        assertEquals(500, AirPlayPersistence.loadMediaBufferMillis(context))
+        AirPlayPersistence.saveMediaBufferMillis(context, 300)
+        for (gain in listOf(0, 3, 6, 9)) {
+            AirPlayPersistence.saveCallGainDb(context, gain)
+            assertEquals(gain, AirPlayPersistence.callGainDb(context))
+        }
+        assertEquals(300, AirPlayPersistence.loadMediaBufferMillis(context))
+        AirPlayPersistence.saveCallGainDb(context, 99)
+        assertEquals(6, AirPlayPersistence.callGainDb(context))
+    }
+
     @Test fun freshInstallUsesAutomaticRouting() {
         assertEquals(0, AirPlayPersistence.loadMediaAudioChannel(context))
         assertEquals(0, AirPlayPersistence.loadNavigationAudioChannel(context))

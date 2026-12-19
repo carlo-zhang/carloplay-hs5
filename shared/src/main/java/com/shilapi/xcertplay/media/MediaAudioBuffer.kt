@@ -6,14 +6,26 @@ package com.shilapi.xcertplay.media
  * outlasts them. Calls, Siri and navigation prompts keep the small low-latency buffer.
  */
 object MediaAudioBuffer {
-    const val DEFAULT_MILLIS = 300
-    val presets = listOf(DEFAULT_MILLIS, 500, 1000)
+    const val DEFAULT_MILLIS = 500
+    val presets = listOf(300, DEFAULT_MILLIS, 1000)
 
     private const val HEADROOM_MILLIS = 200 // room above the start level so bursts after a gap fit
     private const val MIN_TRACK_BUFFER_BYTES = 16 * 1024
     private const val MIN_START_BUFFER_BYTES = 4 * 1024
 
     fun sanitize(millis: Int): Int = millis.takeIf { it in presets } ?: DEFAULT_MILLIS
+
+    /** Drain pending output before retrying the same music packet. Bound the wait on a stalled codec. */
+    internal inline fun decoderInput(isMusic: Boolean, dequeue: () -> Int, drain: () -> Unit): Int {
+        val first = dequeue()
+        if (first >= 0 || !isMusic) return first
+        repeat(2) {
+            drain()
+            val next = dequeue()
+            if (next >= 0) return next
+        }
+        return first
+    }
 
     data class Plan(val trackBufferBytes: Int, val startBytes: Int)
 

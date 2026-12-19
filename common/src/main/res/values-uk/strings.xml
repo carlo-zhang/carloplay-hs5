@@ -314,11 +314,11 @@
     <string name="s_1_open_car_hotspot_settings_turn_the_hotspot_on_and_sele">1. Відкрийте налаштування точки доступу автомобіля, увімкніть її та виберіть 5 ГГц, якщо доступно.\n2. Точно скопіюйте її назву й пароль нижче.\n3. Не вимикайте точку доступу під час підключення. CarloPlay HS5 передасть дані через Bluetooth; iPhone приєднається автоматично.</string>
     <string name="s_2_4_ghz">2,4 ГГц</string>
     <string name="s_2_pair_your_iphone">2 · Спарте свій iPhone</string>
-    <string name="s_300_ms_default">300 мс · типово</string>
+    <string name="s_300_ms">300 мс</string>
     <string name="s_30_fps_lighter_load">30 кадрів/с · менше навантаження</string>
     <string name="s_3_connect">3 · Підключіться</string>
     <string name="s_3_tap_check_and_enable_below_this_enables_the_cluster_ma">3. Натисніть «Перевірити й увімкнути» нижче. Це ввімкне карту на приборці та автоматичне стеження за темою. Активний сеанс CarPlay перепідключиться один раз. Після цього комп’ютер можна відключити.</string>
-    <string name="s_500_ms">500 мс</string>
+    <string name="s_500_ms">500 мс · типово</string>
     <string name="s_5_ghz">5 ГГц</string>
     <string name="s_60_fps_smoother_motion">60 кадрів/с · плавніший рух</string>
     <string name="s_60_lightest_load" formatted="false">60% · найменше навантаження</string>

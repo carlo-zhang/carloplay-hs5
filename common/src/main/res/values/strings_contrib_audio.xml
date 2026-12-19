@@ -9,4 +9,5 @@
     <string name="nav_duck_title">Lower music during navigation prompts</string>
     <string name="nav_duck_description">CarPlay music returns to its previous level after each prompt. Turn this off if the car already lowers music. Changes apply immediately.</string>
     <string name="nav_music_level">Music level during prompts</string>
+    <string name="call_microphone_gain">Call microphone gain</string>
 </resources>

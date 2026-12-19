@@ -9,4 +9,5 @@
     <string name="nav_duck_title">导航播报时压低音乐</string>
     <string name="nav_duck_description">仅调整 CarPlay 音乐，播完自动恢复。若车机已自动压低音乐，可关闭此项。更改立即生效。</string>
     <string name="nav_music_level">播报时音乐保留音量</string>
+    <string name="call_microphone_gain">通话麦克风增益</string>
 </resources>

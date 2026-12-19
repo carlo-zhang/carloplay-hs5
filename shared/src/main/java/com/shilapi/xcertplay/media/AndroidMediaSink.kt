@@ -176,10 +176,17 @@ class AndroidMediaSink(
     private val onSpeechRecognitionAudioChanged: (Boolean) -> Unit = {},
     private val phoneChannel: Int = 0,
     navigationMusicPercent: Int = 30,
+    callMicrophoneGainDb: Int = CallMicrophoneGain.DEFAULT_DB,
 ) : MediaSink {
     private val reportAudio: (String) -> Unit = { message -> runCatching { onAudioDiagnostic(message) } }
     private val appContext = context?.applicationContext
     private val audioManager = appContext?.getSystemService(AudioManager::class.java)
+    @Volatile private var microphoneGainDb = CallMicrophoneGain.sanitize(callMicrophoneGainDb)
+
+    fun setCallMicrophoneGainDb(db: Int) {
+        microphoneGainDb = CallMicrophoneGain.sanitize(db)
+    }
+
     private val ducking = NavigationDucking(navigationMusicPercent, reportAudio)
     private val audioFocusCoordinator = AudioFocusCoordinator(appContext, audioFocusEnabled, ducking, reportAudio)
 
@@ -375,7 +382,7 @@ class AndroidMediaSink(
                 reportCallRoute("microphone-start")
             }
             val uplink = microphoneUplinks.computeIfAbsent(id) {
-                MicrophoneUplink(config, reportAudio, audioManager)
+                MicrophoneUplink(config, reportAudio, audioManager) { microphoneGainDb }
             }
             if (!uplink.start()) {
                 microphoneUplinks.remove(id, uplink)
@@ -414,9 +421,9 @@ class AndroidMediaSink(
 
     @Suppress("DEPRECATION")
     private fun releaseBluetoothScoForCarPlayTelephony() {
-        if (carPlayTelephonyScoReleased) return
         val manager = audioManager ?: return
         try {
+            if (carPlayTelephonyScoReleased && !manager.isBluetoothScoOn) return
             manager.stopBluetoothSco()
             manager.isBluetoothScoOn = false
             carPlayTelephonyScoReleased = true
@@ -977,6 +984,8 @@ private class AudioRenderer(
     private var firstInputQueuedLogged = false
     private var inputQueued = 0
     private var inputDropped = 0
+    private var decoderRetries = 0
+    private val audioOutputInfo = MediaCodec.BufferInfo()
     private var shortOpusPackets = 0
     private var decoderUnavailablePackets = 0
     private var outputBuffers = 0
@@ -1040,6 +1049,9 @@ private class AudioRenderer(
                 "audioType=${format.audioType} codec=${format.codec} rate=${format.sampleRate} channels=${format.channels} " +
                 "mapping=${if (advancedAudioChannelMapping) "automotive" else "mobile"} " +
                 "mediaChannel=$mediaChannel navigationChannel=$navigationChannel focus=$audioFocusEnabled") }
+            if (mappedSelection().channel == AudioChannel.MEDIA) {
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+            }
             when (format.codec) {
                 AudioCodecKind.AAC_LC -> configureCodec(MediaFormat.MIMETYPE_AUDIO_AAC)
                 AudioCodecKind.OPUS -> configureCodec(MediaFormat.MIMETYPE_AUDIO_OPUS)
@@ -1392,7 +1404,14 @@ private class AudioRenderer(
     private fun feedCodec(payload: ByteArray, presentationTimeUs: Long) {
         val codec = codec ?: run { decoderUnavailablePackets++; return }
         diagnosticStage = "decoder-input"
-        val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        val index = MediaAudioBuffer.decoderInput(mappedChannel == AudioChannel.MEDIA,
+            dequeue = { if (running) codec.dequeueInputBuffer(INPUT_TIMEOUT_US) else -1 },
+            drain = {
+                if (!running) return
+                decoderRetries++
+                drainCodec(codec)
+                diagnosticStage = "decoder-input"
+            })
         if (index < 0) {
             inputDropped++
             if (inputDropped == 1) {
@@ -1426,7 +1445,7 @@ private class AudioRenderer(
 
     private fun drainCodec(codec: MediaCodec) {
         diagnosticStage = "decoder-output"
-        val info = MediaCodec.BufferInfo()
+        val info = audioOutputInfo
         while (running) {
             diagnosticStage = "decoder-output"
             val index = codec.dequeueOutputBuffer(info, 0)
@@ -1459,17 +1478,19 @@ private class AudioRenderer(
                             )
                         }
                     }
-                    if (size > 0) {
-                        val output = codec.getOutputBuffer(index)
+                    // Return the decoder slot before a blocking write to a full hardware track.
+                    val output = if (size > 0) codec.getOutputBuffer(index) else null
+                    try {
                         if (output != null) {
                             if (size > pcm.size) pcm = ByteArray(size)
                             output.position(info.offset)
                             output.limit(info.offset + size)
                             output.get(pcm, 0, size)
-                            writePcm(pcm, 0, size)
                         }
+                    } finally {
+                        codec.releaseOutputBuffer(index, false)
                     }
-                    codec.releaseOutputBuffer(index, false)
+                    if (output != null) writePcm(pcm, 0, size)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                 }
                 else -> return
@@ -1597,20 +1618,20 @@ private class AudioRenderer(
             "trackBufferFrames=${currentTrack?.bufferSizeInFrames ?: -1} " +
             "rx=${packetsReceived.getAndSet(0)} " +
             "dropped=${packetsDropped.getAndSet(0)} underruns=+${underruns - statsLastUnderruns} queue=${queue.size} " +
-            "playing=$playbackStarted maxGapMs=${maxArrivalGapMs.getAndSet(0)} " +
+            "playing=$playbackStarted rebuffers=$rebufferCount maxGapMs=${maxArrivalGapMs.getAndSet(0)} " +
             "sinceRxMs=${if (lastRx == 0L) -1 else (now - lastRx) / 1_000_000L} maxWriteMs=$maxWriteMs " +
             "writtenFrames=$writtenFramesThisWindow totalWrittenFrames=$totalWrittenFrames " +
             "playbackHeadFrames=${playbackHeadFrames ?: -1} playbackAdvanceFrames=${playbackAdvanceFrames ?: -1} " +
             "estimatedQueuedFrames=${queuedFrames ?: -1} writeErrors=$writeErrorsThisWindow " +
             "lastWriteError=${lastWriteErrorCode ?: "none"} zeroWrites=$zeroWritesThisWindow " +
             "partialWrites=$partialWritesThisWindow " +
-            "decoderDroppedTotal=$inputDropped outputBuffersTotal=$outputBuffers rebuffers=$rebufferCount ended=$force"
+            "decoderDroppedTotal=$inputDropped outputBuffersTotal=$outputBuffers ended=$force"
         Log.i(STATS_TAG, line)
         report(line)
         if (format.codec != AudioCodecKind.LPCM) {
             // Keep this separate: the exported diagnostic recorder caps each line at 700 characters.
             val decoderLine = "Audio: decoder stats audioType=${format.audioType} codec=${format.codec} " +
-                "inputQueuedTotal=$inputQueued inputDroppedTotal=$inputDropped " +
+                "inputQueuedTotal=$inputQueued inputDroppedTotal=$inputDropped retriesTotal=$decoderRetries " +
                 "shortOpusPacketsTotal=$shortOpusPackets decoderUnavailablePacketsTotal=$decoderUnavailablePackets " +
                 "outputBuffersTotal=$outputBuffers ended=$force"
             Log.i(STATS_TAG, decoderLine)

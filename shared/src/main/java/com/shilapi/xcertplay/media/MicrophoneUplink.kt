@@ -30,6 +30,7 @@ internal class MicrophoneUplink(
     private val config: MicrophoneConfig,
     private val onDiagnostic: (String) -> Unit = {},
     private val audioManager: AudioManager? = null,
+    private val callGainDb: () -> Int = { 0 },
 ) : Closeable {
     private val running = AtomicBoolean(false)
     private val stats = MicrophoneCaptureStats(config, report = { message ->
@@ -224,6 +225,7 @@ internal class MicrophoneUplink(
         val frame = ByteArray(config.frameBytes)
         val counters = MicrophoneCounters()
         val routeInfo = { routeType(active) }
+        var lastGain = -1
         var filled = 0
         var emptySince = 0L
         try {
@@ -258,6 +260,14 @@ internal class MicrophoneUplink(
                 filled += count
                 if (filled == frame.size && running.get()) {
                     stats.frame(frame)
+                    if (config.audioType == "telephony") {
+                        val gain = callGainDb()
+                        if (gain != lastGain) {
+                            lastGain = gain
+                            runCatching { onDiagnostic("Microphone: telephony gainDb=$gain") }
+                        }
+                        CallMicrophoneGain.apply(frame, gain)
+                    }
                     sendFrame(socket, counters, frame)
                     filled = 0
                 }
