@@ -3218,10 +3218,29 @@ class DiPlayActivity : ComponentActivity() {
         val logFilter = diagnosticLogFilter
         Thread({
             val result = runCatching {
+                AsyncDiagnosticLog.awaitIdle(250)
                 val report = buildString {
                     appendLine("CarloCar ${version()} · Hongqi HS5 diagnostic report")
                     appendLine("Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
                     appendLine("Head unit: ${Build.MANUFACTURER} ${Build.MODEL}")
+                    if (logFilter == DiagnosticLogFilter.AUDIO || logFilter == DiagnosticLogFilter.CALLS) {
+                        appendLine("--- 最新音频 / Latest audio (diplay.log) ---")
+                        appendLine("Saved channels music=${AirPlayPersistence.loadMediaAudioChannel(appContext)} " +
+                            "nav=${AirPlayPersistence.loadNavigationAudioChannel(appContext)} " +
+                            "phone=${AirPlayPersistence.loadPhoneAudioChannel(appContext)}")
+                        runCatching {
+                            val audio = appContext.getSystemService(android.media.AudioManager::class.java)
+                            if (audio != null) {
+                                val music = android.media.AudioManager.STREAM_MUSIC
+                                appendLine("mode=${audio.mode} musicVolume=${audio.getStreamVolume(music)} " +
+                                    "muted=${audio.isStreamMute(music)}")
+                            }
+                        }
+                        val latest = File(appContext.filesDir, "logs/diplay.log")
+                        if (latest.isFile) latest.useLines { lines ->
+                            append(AudioReportSummary.describe(lines.mapNotNull(DiagnosticRedactor::redact)))
+                        }
+                    }
                     appendLine("Log filter: $logFilter; context=50 lines before and after each match; metadata always included")
                     appendLine("Connection: ${if (AirPlayPersistence.loadWirelessEnabled(appContext)) "wireless" else "USB"}")
                     appendLine("Authentication: local experimental beta identity; no remote fallback")
@@ -3288,7 +3307,9 @@ class DiPlayActivity : ComponentActivity() {
                     appendLine("--- Recent own-app process exits (Android 11+) ---")
                     appendLine(ProcessExitDiagnostics.report(appContext))
                     appendLine()
-                    for (name in SessionLogFile.REPORT_NAMES) {
+                    val names = if (logFilter == DiagnosticLogFilter.AUDIO || logFilter == DiagnosticLogFilter.CALLS)
+                        SessionLogFile.REPORT_NAMES.asReversed() else SessionLogFile.REPORT_NAMES
+                    for (name in names) {
                         val file = File(appContext.filesDir, "logs/$name")
                         if (file.isFile) {
                             appendLine("--- $name ---")

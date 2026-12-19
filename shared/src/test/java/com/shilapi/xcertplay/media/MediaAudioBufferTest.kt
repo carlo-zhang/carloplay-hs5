@@ -45,23 +45,13 @@ class MediaAudioBufferTest {
         assertEquals(57_600, MediaAudioBuffer.startBytesFor(57_600, 0, 2_048))
     }
 
-    @Test fun repeatedMusicDrainsUseHeadroomAndStablePlaybackResetsIt() {
-        val target = PlaybackBufferTarget(AudioChannel.MEDIA, 192000, 57600, 96000, 2048)
-        assertEquals(57600, target.startBytes())
-        assertEquals(67200, target.onDrain(0))
-        assertEquals(76800, target.onDrain(1_000_000_000L))
-        assertEquals(86400, target.onDrain(2_000_000_000L))
-        assertEquals(86400, target.onDrain(3_000_000_000L))
-        assertEquals(57600, target.onDrain(34_000_000_000L))
+    @Test fun mediaAndNavigationKeepOriginalStartLevelsAndPhoneKeepsShortBuffer() {
+        fun start(channel: AudioChannel) = MediaAudioBuffer.playbackStartBytes(channel, 32000, 4096, 16384, 2048)
+        assertEquals(4096, start(AudioChannel.MEDIA))
+        assertEquals(4096, start(AudioChannel.NAVIGATION))
+        assertEquals(1280, start(AudioChannel.PHONE))
+        assertEquals(60_000_000L, MediaAudioBuffer.tailWaitNs(AudioChannel.NAVIGATION))
+        assertEquals(40_000_000L, MediaAudioBuffer.tailWaitNs(AudioChannel.PHONE))
         assertEquals(512, MediaAudioBuffer.startBytesFor(4096, 1024, 2048))
-    }
-
-    @Test fun voicePromptsAndCallsHaveIndependentShortDeadlines() {
-        val nav = PlaybackBufferTarget(AudioChannel.NAVIGATION, 32000, 4096, 16384, 2048)
-        val phone = PlaybackBufferTarget(AudioChannel.PHONE, 32000, 4096, 16384, 2048)
-        assertEquals(1920, nav.startBytes())
-        assertEquals(60_000_000L, nav.tailWaitNs)
-        assertEquals(1280, phone.onDrain(0))
-        assertEquals(40_000_000L, phone.tailWaitNs)
     }
 }

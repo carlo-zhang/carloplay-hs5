@@ -3555,11 +3555,12 @@ class CarPlayHostActivity : ComponentActivity() {
                 AsyncDiagnosticLog.append(diagnosticLog, message)
             },
             onMediaAudioChanged = { active ->
-                CarPlayMediaKeys.onMediaAudioChanged(active)
+                CarPlayMediaKeys.onMediaAudioChanged(active, diagnosticLog)
                 mediaAudioActive = active
                 updateMusicReactiveAmbient()
             },
             onTelephonyAudioChanged = { active ->
+                CarPlayMediaKeys.onCallChanged(active, diagnosticLog)
                 telephonyAudioActive = active
                 updateMusicReactiveAmbient()
             },
@@ -3725,7 +3726,7 @@ class CarPlayHostActivity : ComponentActivity() {
             createSessionListener(generation),
             createStatusReporter(generation),
         )
-        CarPlayMediaKeys.attach(this, snapshot.controller)
+        CarPlayMediaKeys.attach(this, snapshot.controller, sessionLog)
         HongqiWheelControls.attach(this, snapshot.controller, snapshot.sink, sessionLog)
         snapshot.sink.setScreenStreamActiveChangedListener { type, active ->
             onScreenStreamStateChanged(restartGeneration, type, active)
@@ -3829,7 +3830,7 @@ class CarPlayHostActivity : ComponentActivity() {
             },
         )
         controller = next
-        CarPlayMediaKeys.attach(this, next)
+        CarPlayMediaKeys.attach(this, next, sessionLog)
         HongqiWheelControls.attach(this, next, renderer, sessionLog)
         if (airPlayConfig.videoInCar) CarPlayVideo.attach(this, next)
         val display = CarPlaySessionDisplay(

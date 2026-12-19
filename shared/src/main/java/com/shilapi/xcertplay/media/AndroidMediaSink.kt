@@ -168,7 +168,6 @@ class AndroidMediaSink(
     private val microphoneUplinks = ConcurrentHashMap<AudioStreamId, MicrophoneUplink>()
     private val audioModeLock = Any()
     private var communicationModeStream: AudioStreamId? = null
-    private var savedAudioMode = AudioManager.MODE_NORMAL
     @Volatile private var carPlayTelephonyScoReleased = false
     private val pendingVideoCodec = ConcurrentHashMap<Int, VideoCodec>()
     private val videoRecoveryHandlers = ConcurrentHashMap<Int, () -> Unit>()
@@ -402,7 +401,7 @@ class AndroidMediaSink(
         synchronized(audioModeLock) {
             if (communicationModeStream != null) return
             // Select the HAL communication path before AudioRecord is created.
-            savedAudioMode = manager.mode
+            val savedAudioMode = manager.mode
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
             communicationModeStream = id
             Log.i("xcertplay-usb", "audio mode $savedAudioMode -> ${manager.mode} for telephony stream=$id")
@@ -414,12 +413,16 @@ class AndroidMediaSink(
         synchronized(audioModeLock) {
             val active = communicationModeStream ?: return
             if (id != null && id != active) return
-            communicationModeStream = null
             try {
-                manager.mode = savedAudioMode
-                Log.i("xcertplay-usb", "audio mode restored to ${manager.mode}")
+                // Release our own communication request. Reasserting an old ringtone or
+                // communication mode here can leave the whole head unit on the phone path.
+                if (manager.mode == AudioManager.MODE_IN_COMMUNICATION) manager.mode = AudioManager.MODE_NORMAL
+                communicationModeStream = null
+                reportCallRoute("microphone-stop")
+                Log.i("xcertplay-usb", "audio mode after telephony=${manager.mode}")
             } catch (error: RuntimeException) {
-                Log.w("xcertplay-usb", "could not restore audio mode $savedAudioMode", error)
+                reportAudio("Audio: telephony mode release failed error=${error.javaClass.simpleName}")
+                Log.w("xcertplay-usb", "could not release communication mode", error)
             }
         }
     }
@@ -927,12 +930,11 @@ private class AudioRenderer(
     @Volatile private var started = false
     private var codec: MediaCodec? = null
     private var track: AudioTrack? = null
-    private val outputInfo = MediaCodec.BufferInfo()
     private var pcm = ByteArray(64 * 1024)
     private var playbackStarted = false
     private var prebufferBytes = 0
     private var startThresholdBytes = 0
-    private var bufferTarget: PlaybackBufferTarget? = null
+    private var tailWaitNs = 500_000_000L
     private var fadeApplied = false
     private var droppedPacketsLogged = false
     private var firstAacPayloadLogged = false
@@ -1146,9 +1148,9 @@ private class AudioRenderer(
         trackAttributes = audioTrackAttributesForFocus(built, attributes)
         diagnosticStage = "track-capacity"
         val capacityBytes = built.bufferSizeInFrames * frameBytes
-        bufferTarget = PlaybackBufferTarget(selection.channel, bytesPerSecond, plan.startBytes,
-            capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)
-        startThresholdBytes = checkNotNull(bufferTarget).startBytes()
+        startThresholdBytes = MediaAudioBuffer.playbackStartBytes(selection.channel, bytesPerSecond,
+            plan.startBytes, capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)
+        tailWaitNs = MediaAudioBuffer.tailWaitNs(selection.channel)
         val trackMetadata = runCatching {
             "api=${Build.VERSION.SDK_INT} trackState=${built.state} trackRate=${built.sampleRate} " +
                 "usage=${trackAttributes?.usage} contentType=${trackAttributes?.contentType} " +
@@ -1314,16 +1316,7 @@ private class AudioRenderer(
         val rtp = packet.rtp
         val timestampUs = sampleTimestampUs(packet.sample)
         when (format.codec) {
-            AudioCodecKind.LPCM -> {
-                val size = (rtp.size - 12).coerceAtLeast(0) / frameBytes * frameBytes
-                if (size == 0) return
-                if (pcm.size < size) pcm = ByteArray(size)
-                for (index in 0 until size step 2) {
-                    pcm[index] = rtp[13 + index]
-                    pcm[index + 1] = rtp[12 + index]
-                }
-                writePcm(pcm, 0, size)
-            }
+            AudioCodecKind.LPCM -> writePcm(byteSwapS16(rtp.copyOfRange(12, rtp.size)))
             AudioCodecKind.AAC_LC -> {
                 val accessUnit = rtp.copyOfRange(12, rtp.size)
                 if (accessUnit.isNotEmpty()) {
@@ -1364,12 +1357,7 @@ private class AudioRenderer(
     private fun feedCodec(payload: ByteArray, presentationTimeUs: Long) {
         val codec = codec ?: run { decoderUnavailablePackets++; return }
         diagnosticStage = "decoder-input"
-        var index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
-        if (index < 0 && running) {
-            // Some hardware decoders block input until pending output is released.
-            drainCodec(codec)
-            index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
-        }
+        val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
         if (index < 0) {
             inputDropped++
             if (inputDropped == 1) {
@@ -1403,7 +1391,7 @@ private class AudioRenderer(
 
     private fun drainCodec(codec: MediaCodec) {
         diagnosticStage = "decoder-output"
-        val info = outputInfo
+        val info = MediaCodec.BufferInfo()
         while (running) {
             diagnosticStage = "decoder-output"
             val index = codec.dequeueOutputBuffer(info, 0)
@@ -1473,17 +1461,24 @@ private class AudioRenderer(
             val writeLength = if (playbackStarted) {
                 length - written
             } else {
-                val remaining = (startThresholdBytes - prebufferBytes).coerceAtLeast(1)
-                val aligned = (remaining + frameBytes - 1) / frameBytes * frameBytes
-                minOf(length - written, PREBUFFER_WRITE_CHUNK_BYTES, aligned)
+                minOf(length - written, PREBUFFER_WRITE_CHUNK_BYTES)
             }
             val writeStarted = System.nanoTime()
             diagnosticStage = "track-write"
-            val count = track.write(data, offset + written, writeLength, AudioTrack.WRITE_BLOCKING)
+            // A paused vendor track can fill before its advertised capacity. Start it
+            // on backpressure and retry the same bytes instead of waiting forever.
+            val prefill = !playbackStarted && (mappedChannel == AudioChannel.MEDIA || mappedChannel == AudioChannel.NAVIGATION)
+            val count = track.write(data, offset + written, writeLength,
+                if (prefill) AudioTrack.WRITE_NON_BLOCKING else AudioTrack.WRITE_BLOCKING)
+            if (prefill && count == 0 && running) {
+                startPlayback(track)
+                continue
+            }
             maxWriteMs = maxOf(maxWriteMs, (System.nanoTime() - writeStarted) / 1_000_000L)
             if (count < 0) {
                 writeErrorsThisWindow++
                 lastWriteErrorCode = count
+                if (writeErrorsThisWindow == 1) report("Audio: write failed audioType=${format.audioType} code=$count")
                 break
             }
             if (count == 0) {
@@ -1512,6 +1507,8 @@ private class AudioRenderer(
         underrunsAtPlaybackStart = track.underrunCount
         track.play()
         playbackStarted = true
+        report("Audio: play audioType=${format.audioType} channel=$mappedChannel bytes=$prebufferBytes " +
+            "routeType=${runCatching { track.routedDevice?.type }.getOrNull() ?: -1}")
     }
 
     private fun maintainPlaybackBuffer() {
@@ -1519,17 +1516,16 @@ private class AudioRenderer(
         if (bufferProgress.shouldRebuffer(mappedChannel == AudioChannel.MEDIA, playbackStarted,
                 track.underrunCount > underrunsAtPlaybackStart, queue.isEmpty(), track.playbackHeadPosition)) {
             // The hardware buffer has actually drained. Pause without flushing or discarding PCM,
-            // then adjust only the next music prebuffer within the granted hardware capacity.
+            // then reuse the saved music buffer without increasing latency after calls.
             track.pause()
             playbackStarted = false
             prebufferBytes = 0
             rebufferCount++
-            startThresholdBytes = checkNotNull(bufferTarget).onDrain(System.nanoTime())
             report("Audio: music rebuffer count=$rebufferCount targetMs=${startThresholdBytes * 1000L / bytesPerSecond}")
         }
         // A short final burst may never reach the start threshold. Play it after a bounded wait.
         if (!playbackStarted && prebufferBytes > 0 && queue.isEmpty() &&
-            System.nanoTime() - lastPcmWriteNs >= checkNotNull(bufferTarget).tailWaitNs) {
+            System.nanoTime() - lastPcmWriteNs >= tailWaitNs) {
             startPlayback(track)
         }
     }
@@ -1550,8 +1546,9 @@ private class AudioRenderer(
             previous?.let { (current - it) and 0xffff_ffffL }
         }
         val queuedFrames = playbackHeadFrames?.let { (totalWrittenFrames - it).coerceAtLeast(0L) }
+        val route = runCatching { currentTrack?.routedDevice?.type }.getOrNull() ?: -1
         val line = "audio stats audioType=${format.audioType} channel=$mappedChannel " +
-            "routeType=${currentTrack?.routedDevice?.type ?: -1} codec=${format.codec} " +
+            "routeType=$route codec=${format.codec} " +
             "trackState=${currentTrack?.state ?: -1} playState=${currentTrack?.playState ?: -1} " +
             "sampleRate=${currentTrack?.sampleRate ?: format.sampleRate} " +
             "trackBufferFrames=${currentTrack?.bufferSizeInFrames ?: -1} " +
@@ -1602,6 +1599,15 @@ private class AudioRenderer(
             data[position] = scaled.toByte()
             data[position + 1] = (scaled shr 8).toByte()
         }
+    }
+
+    private fun byteSwapS16(source: ByteArray): ByteArray {
+        for (index in 0 until source.size - 1 step 2) {
+            val tmp = source[index]
+            source[index] = source[index + 1]
+            source[index + 1] = tmp
+        }
+        return source
     }
 
     @Synchronized

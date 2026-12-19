@@ -139,7 +139,9 @@ object AirPlayInfoPlist {
         return listOf(
             format(100, "compatibility", pcm, pcmInput),
             format(101, "compatibility", pcm),
-            format(100, "default", pcm or duplexOpus, wirelessInput),
+            // Guidance is playback-only. An unavailable microphone encoder must not
+            // disable the Opus decoder for navigation.
+            format(100, "default", pcm or opus, wirelessInput),
             format(100, "alert", pcm or opus),
             format(100, "media", pcm),
             format(100, "telephony", pcmMono or duplexOpus, wirelessInput),

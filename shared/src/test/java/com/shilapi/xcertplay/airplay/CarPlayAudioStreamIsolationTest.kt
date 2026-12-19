@@ -55,6 +55,57 @@ class CarPlayAudioStreamIsolationTest {
         }
     }
 
+    @Test fun endingCallPreservesMusicAndGuidanceAndIgnoresStaleTeardown() {
+        val session = session()
+        val stopped = mutableListOf<AudioStreamId>()
+        val engine = CarPlayMediaEngine(object : MediaSink {
+            override fun onAudioStopped(id: AudioStreamId) { stopped.add(id) }
+        })
+        try {
+            for ((index, name) in listOf("media", "default", "telephony").withIndex()) {
+                assertNotNull(engine.onAudio(session, 100, setup(name) + ("streamConnectionID" to (index + 1L))))
+            }
+            fun remove(vararg keys: Pair<String, Any>): Boolean {
+                val entry = mapOf("type" to 100L, *keys)
+                val target = teardownTargets(mapOf("streams" to listOf(entry)))!!.single()
+                return engine.onAudioTeardown(session, target.type, target.audioType, target.connectionId)
+            }
+            assertTrue(remove("streamConnectionID" to 99L))
+            assertTrue(stopped.isEmpty())
+            assertTrue(remove("audioType" to "Telephony", "streamConnectionID" to 3L))
+            assertEquals(listOf(AudioStreamId(100, "telephony")), stopped)
+            assertEquals(setOf("default", "media"), streams(engine).keys.map { it.audioType }.toSet())
+            assertTrue(remove("streamConnectionID" to 2L))
+            assertEquals("media", streams(engine).keys.single().audioType)
+            assertFalse(remove())
+            assertTrue(streams(engine).isEmpty())
+        } finally {
+            engine.onSessionClosed(session)
+            session.close()
+        }
+    }
+
+    @Test fun sessionCloseReleasesOnlyItsOwnAudio() {
+        val first = session()
+        val other = session()
+        val stopped = mutableListOf<AudioStreamId>()
+        val engine = CarPlayMediaEngine(object : MediaSink {
+            override fun onAudioStopped(id: AudioStreamId) { stopped.add(id) }
+        })
+        try {
+            engine.onAudio(first, 100, setup("telephony"))
+            engine.onAudio(other, 102, setup("media"))
+            engine.onSessionClosed(first)
+            assertEquals(listOf(AudioStreamId(100, "telephony")), stopped)
+            assertNotNull(engine.onFeedback(other))
+            assertNull(engine.onFeedback(first))
+        } finally {
+            engine.onSessionClosed(other)
+            first.close()
+            other.close()
+        }
+    }
+
     private fun setup(audioType: String): Map<String, Any?> = mapOf(
         "audioType" to audioType,
         "audioFormat" to 0x8000L,

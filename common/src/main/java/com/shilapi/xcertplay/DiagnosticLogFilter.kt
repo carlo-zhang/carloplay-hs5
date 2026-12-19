@@ -40,3 +40,46 @@ internal enum class DiagnosticLogFilter {
         private val audio = Regex("audio|microphone|telephony|\\b(HFP|SCO|A2DP)\\b|underrun|音频|通话", RegexOption.IGNORE_CASE)
     }
 }
+
+/** Compact first-screen evidence from the current projection log only. Never copy arbitrary lines. */
+internal object AudioReportSummary {
+    private val audioTypes = setOf("media", "default", "alert", "compatibility", "telephony", "speechrecognition")
+    private val field = Regex("""\b([A-Za-z]+)=([A-Za-z0-9_+().=-]+)""")
+
+    fun describe(lines: Sequence<String>): String {
+        val latest = linkedMapOf<String, String>()
+        var focus = ""
+        var mode = ""
+        var mic = ""
+        for (line in lines) {
+            if ("Audio:" !in line && "audio stats " !in line && "Microphone: stats " !in line) continue
+            val fields = field.findAll(line).associate { it.groupValues[1] to it.groupValues[2].take(36) }
+            fun pick(vararg keys: String) = keys.mapNotNull { key -> fields[key]?.let { "$key=$it" } }.joinToString(" ")
+            if ("Audio: telephony stage=" in line) mode = pick("stage", "mode", "sco")
+            if ("Audio: media focus " in line) focus = pick("event", "granted", "change")
+            if ("Microphone: stats type=telephony" in line) mic = pick("routedDeviceType", "allSilent", "udpSent")
+            val type = fields["audioType"] ?: continue
+            if (type !in audioTypes) continue
+            val time = line.substringBefore(' ').takeIf { it.length == 12 && it[2] == ':' }.orEmpty()
+            when {
+                "Audio: setup " in line || "Audio: starting " in line -> latest[type] = "$time setup " + pick("codec", "rate")
+                "Audio: ready " in line -> latest[type] = "$time ready " + pick("codec", "route", "startMs")
+                "Audio: play " in line -> latest[type] = "$time play " + pick("channel", "routeType", "bytes")
+                "audio stats " in line -> latest[type] = "$time " + pick("channel", "codec", "routeType", "rx",
+                    "writtenFrames", "playbackHeadFrames", "playing", "writeErrors", "ended")
+            }
+            if ("failed" in line || "unavailable" in line) {
+                latest["error"] = "$time $type " + pick("stage", "error", "code", "minBufferResult")
+            }
+        }
+        return buildString {
+            for (type in listOf("media", "default", "alert", "compatibility", "telephony", "speechrecognition", "error")) {
+                val status = latest[type] ?: if (type == "media" || type == "default") "no entry" else continue
+                appendLine("$type $status")
+            }
+            if (focus.isNotEmpty()) appendLine("focus $focus")
+            if (mode.isNotEmpty()) appendLine("call $mode")
+            if (mic.isNotEmpty()) appendLine("mic $mic")
+        }
+    }
+}

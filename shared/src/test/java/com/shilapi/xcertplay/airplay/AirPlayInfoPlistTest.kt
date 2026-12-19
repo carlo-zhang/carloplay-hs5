@@ -183,11 +183,16 @@ class AirPlayInfoPlistTest {
             AirPlayDisplayConfig(1280, 720), microphone = true, opusRecording = false)
         fun formats(c: AirPlayConfig) = (AirPlayInfoPlist.build(c)["audioFormats"] as List<*>).map { it as Map<*, *> }
         val entries = formats(config)
-        for (name in listOf("telephony", "speechRecognition", "default")) {
+        for (name in listOf("telephony", "speechRecognition")) {
             val entry = entries.single { it["type"] == 100 && it["audioType"] == name }
             assertEquals(0x4154, entry["audioInputFormats"])
             assertEquals(0, (entry["audioOutputFormats"] as Int) and 0x70000000)
         }
+        val navigation = entries.single { it["type"] == 100 && it["audioType"] == "default" }
+        assertEquals(0x4154, navigation["audioInputFormats"])
+        assertEquals(0x7000c3fc, navigation["audioOutputFormats"])
+        val media = entries.single { it["type"] == 102 && it["audioType"] == "media" }
+        assertEquals(0x800000, media["audioOutputFormats"])
         assertEquals(0x70000000, (entries.single { it["audioType"] == "alert" }["audioOutputFormats"] as Int) and 0x70000000)
         formats(config.copy(opusPlayback = false, opusRecording = true)).forEach {
             assertEquals(0, (it["audioOutputFormats"] as Int) and 0x70000000)

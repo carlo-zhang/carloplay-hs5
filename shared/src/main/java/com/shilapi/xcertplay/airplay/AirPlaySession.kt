@@ -47,6 +47,11 @@ interface AirPlayMediaHandler {
     fun onDataStream(session: AirPlaySession, stream: Map<String, Any?>): Map<String, Any?>? = null
     fun onFeedback(session: AirPlaySession): Map<String, Any?>? = null
     fun onTeardown(session: AirPlaySession, type: Int) {}
+    /** True when another audio stream of this type is still active. */
+    fun onAudioTeardown(session: AirPlaySession, type: Int, audioType: String?, connectionId: String?): Boolean {
+        onTeardown(session, type)
+        return false
+    }
     fun onSessionClosed(session: AirPlaySession) {}
     fun setIapTunnelHandler(handler: ((BlockingDuplexByteStream) -> Boolean)?) {}
     fun onSetupResponseSent(session: AirPlaySession) {}
@@ -604,7 +609,8 @@ class AirPlaySession(
         } catch (_: Exception) {
             null
         }
-        val types = teardownStreamTypes(decodedBody)
+        val targets = teardownTargets(decodedBody)
+        val types = targets?.map { it.type }
 
         debugLog(
             "airplay TEARDOWN types=${types ?: "all"} activeBefore=$activeStreams " +
@@ -612,11 +618,21 @@ class AirPlaySession(
         )
         trace("airplay TEARDOWN raw${request.body.size}Hex=${request.body.toHex()}")
 
-        if (types == null) {
+        if (targets == null) {
             activeStreams.toList().forEach { media.onTeardown(this, it) }
             activeStreams.clear()
         } else {
-            types.forEach { type -> if (activeStreams.remove(type)) media.onTeardown(this, type) }
+            for (target in targets) {
+                val type = target.type
+                if (type !in activeStreams) continue
+                when (type) {
+                    STREAM_TYPE_MAIN_AUDIO, STREAM_TYPE_ALT_AUDIO, STREAM_TYPE_MAIN_HIGH_AUDIO -> {
+                        val remaining = media.onAudioTeardown(this, type, target.audioType, target.connectionId)
+                        if (!remaining) activeStreams.remove(type)
+                    }
+                    else -> if (activeStreams.remove(type)) media.onTeardown(this, type)
+                }
+            }
         }
         if (STREAM_TYPE_ALT_SCREEN !in activeStreams) clusterStream = 0
         return RtspMessage.Response(status = 200)
@@ -802,19 +818,22 @@ internal fun setupEnabledFeatures(config: AirPlayConfig, proposed: List<*>?): Li
     return features
 }
 
-/**
- * The stream types a TEARDOWN body closes, or null when it names none (the whole session). Several
- * type-130 streams can be open, the iAP tunnel (streamID 1) and video in car's data streams; tearing
- * down one of the latter must not close the iAP tunnel.
- */
-internal fun teardownStreamTypes(body: Any?): List<Int>? {
-    val entries = ((body as? Map<*, *>)?.get("streams") as? List<*>).orEmpty().mapNotNull { entry ->
-        val stream = entry as? Map<*, *> ?: return@mapNotNull null
-        val type = (stream["type"] as? Number)?.toInt() ?: return@mapNotNull null
-        type to (stream["streamID"] as? Number)?.toLong()
-    }
+internal data class TeardownTarget(val type: Int, val audioType: String?, val connectionId: String?)
+
+internal fun teardownStreamTypes(body: Any?): List<Int>? = teardownTargets(body)?.map { it.type }
+
+/** No entries means the whole session. Video data streams must not close the iAP tunnel. */
+internal fun teardownTargets(body: Any?): List<TeardownTarget>? {
+    val entries = ((body as? Map<*, *>)?.get("streams") as? List<*>).orEmpty()
+        .filterIsInstance<Map<*, *>>().filter { it["type"] is Number }
     if (entries.isEmpty()) return null
-    return entries.filterNot { (type, streamId) -> type == 130 && streamId != null && streamId != 1L }.map { it.first }
+    return entries.mapNotNull { stream ->
+        val type = (stream["type"] as Number).toInt()
+        val streamId = (stream["streamID"] as? Number)?.toLong()
+        if (type == 130 && streamId != null && streamId != 1L) return@mapNotNull null
+        TeardownTarget(type, (stream["audioType"] as? String)?.lowercase()?.ifBlank { null },
+            unsignedPlistDecimal(stream["streamConnectionID"]))
+    }
 }
 
 internal fun safeClose(closeable: Closeable?) {

@@ -42,44 +42,19 @@ object MediaAudioBuffer {
         val headroom = minOf(writeChunkBytes, actualCapacityBytes / 2)
         return minOf(plannedStartBytes, actualCapacityBytes - headroom)
     }
-}
 
-/** Change the target only at a natural restart, never pause healthy playback to add delay. */
-internal class PlaybackBufferTarget(
-    private val channel: AudioChannel,
-    private val bytesPerSecond: Int,
-    private val planned: Int,
-    private val capacity: Int,
-    private val chunk: Int,
-) {
-    private var extraMs = 0
-    private var previousDrainNs: Long? = null
+    internal fun playbackStartBytes(channel: AudioChannel, bytesPerSecond: Int, planned: Int,
+        capacity: Int, chunk: Int): Int {
+        val level = when (channel) {
+            AudioChannel.MEDIA, AudioChannel.NAVIGATION -> planned
+            AudioChannel.PHONE, AudioChannel.ASSISTANT -> minOf(planned, bytesPerSecond * 40 / 1000)
+        }
+        return startBytesFor(level, capacity, chunk)
+    }
 
-    val tailWaitNs: Long = when (channel) {
+    internal fun tailWaitNs(channel: AudioChannel): Long = when (channel) {
         AudioChannel.MEDIA -> 500_000_000L
         AudioChannel.NAVIGATION -> 60_000_000L
         else -> 40_000_000L
-    }
-
-    fun startBytes(): Int {
-        val target = when (channel) {
-            AudioChannel.MEDIA -> planned + bytesPerSecond * extraMs / 1000
-            AudioChannel.NAVIGATION -> minOf(planned, bytesPerSecond * 60 / 1000)
-            else -> minOf(planned, bytesPerSecond * 40 / 1000)
-        }
-        return MediaAudioBuffer.startBytesFor(target, capacity, chunk)
-    }
-
-    fun onDrain(nowNs: Long): Int {
-        val previous = previousDrainNs
-        previousDrainNs = nowNs
-        if (channel == AudioChannel.MEDIA) {
-            extraMs = when {
-                previous == null -> 50
-                nowNs - previous >= 30_000_000_000L -> 0
-                else -> minOf(extraMs + 50, 150)
-            }
-        }
-        return startBytes()
     }
 }

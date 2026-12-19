@@ -51,17 +51,20 @@ internal object CarPlayMediaKeys {
     private var focusHeld = false
     private var appContext: Context? = null
     private var mediaAudioActive = false
+    private var callActive = false
+    private var diagnosticLog: SessionLogFile? = null
     private var nowPlaying = CarPlayNowPlaying()
     private var elapsedUpdatedAt = 0L
     private var artwork: Bitmap? = null
     private val artworkCache = LinkedHashMap<Int, Bitmap?>()
 
     @Synchronized
-    fun attach(context: Context, next: CarPlayController) {
+    fun attach(context: Context, next: CarPlayController, log: SessionLogFile? = null) {
         if (controller !== next) {
             releaseLocked()
             artworkOwner = artworkQueue.newSession()
         }
+        diagnosticLog = log
         appContext = context.applicationContext
         controller = next
         next.playbackListener = { playing -> onIphonePlaying(next, playing) }
@@ -81,8 +84,20 @@ internal object CarPlayMediaKeys {
     }
 
     /** Called when CarPlay music starts or stops; may run on any thread. */
-    fun onMediaAudioChanged(active: Boolean) {
-        mainHandler.post { synchronized(this) { updateLocked(active) } }
+    fun onMediaAudioChanged(active: Boolean, log: SessionLogFile?) {
+        mainHandler.post { synchronized(this) { if (log === diagnosticLog) updateLocked(active) } }
+    }
+
+    fun onCallChanged(active: Boolean, log: SessionLogFile?) {
+        mainHandler.post {
+            synchronized(this) {
+                if (log !== diagnosticLog || controller == null) return@synchronized
+                callActive = active
+                if (!active && mediaAudioActive) {
+                    if (session == null) appContext?.let(::start) else regainFocusLocked()
+                }
+            }
+        }
     }
 
     /** The iPhone started or stopped playing; may run on any thread. */
@@ -144,9 +159,10 @@ internal object CarPlayMediaKeys {
     // would; only the start counts, so a car source picked while the iPhone plays on is not undone.
     private fun regainFocusLocked() {
         val request = focusRequest ?: return
-        if (focusHeld) return
+        if (focusHeld || callActive) return
         val audio = appContext?.getSystemService(AudioManager::class.java) ?: return
         focusHeld = audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        AsyncDiagnosticLog.append(diagnosticLog, "Audio: media focus event=regain granted=$focusHeld")
         Log.i(TAG, "audio focus regained=$focusHeld")
     }
 
@@ -154,7 +170,7 @@ internal object CarPlayMediaKeys {
         val context = appContext ?: return
         if (controller == null) return
         mediaAudioActive = active
-        if (active && session == null) start(context) else if (active) regainFocusLocked()
+        if (active && !callActive && session == null) start(context) else if (active) regainFocusLocked()
         publishPlaybackStateLocked()
     }
 
@@ -169,13 +185,19 @@ internal object CarPlayMediaKeys {
             )
             .setOnAudioFocusChangeListener({ change ->
                 Log.i(TAG, "audio focus change=$change")
-                // Only a permanent loss moves the car's media keys elsewhere; transient losses come back.
-                if (change == AudioManager.AUDIOFOCUS_LOSS) synchronized(this) { focusHeld = false }
+                synchronized(this) {
+                    when (change) {
+                        AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> focusHeld = false
+                        AudioManager.AUDIOFOCUS_GAIN -> focusHeld = true
+                    }
+                    AsyncDiagnosticLog.append(diagnosticLog, "Audio: media focus event=change change=$change granted=$focusHeld")
+                }
             }, mainHandler)
             .build()
         val granted = audio?.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         focusRequest = request
         focusHeld = granted
+        AsyncDiagnosticLog.append(diagnosticLog, "Audio: media focus event=start granted=$granted")
         session = MediaSession(context, "DiPlay CarPlay").apply {
             setCallback(callback, mainHandler)
             setMetadata(androidMetadata(nowPlaying, artwork))
@@ -193,6 +215,8 @@ internal object CarPlayMediaKeys {
         }
         session = null
         mediaAudioActive = false
+        callActive = false
+        diagnosticLog = null
         nowPlaying = CarPlayNowPlaying()
         artwork = null
         artworkCache.clear()

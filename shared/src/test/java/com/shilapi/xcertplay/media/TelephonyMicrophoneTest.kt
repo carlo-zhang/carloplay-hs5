@@ -72,7 +72,7 @@ class TelephonyMicrophoneTest {
         ShadowAudioRecord.clearSource()
     }
 
-    @Test fun telephonyEnablesEffectsOnItsRecorderAndRestoresThePreviousMode() {
+    @Test fun telephonyReleasesEffectsAndDoesNotReassertStaleRingingMode() {
         manager.mode = AudioManager.MODE_RINGTONE
         sink.onMicrophoneStarted(telephony, config("telephony"))
         val record = awaitCapture()
@@ -88,7 +88,7 @@ class TelephonyMicrophoneTest {
         }
 
         sink.onMicrophoneStopped(telephony)
-        assertEquals(AudioManager.MODE_RINGTONE, manager.mode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
         assertEquals(AudioRecord.STATE_UNINITIALIZED, record.state)
     }
@@ -170,7 +170,7 @@ class TelephonyMicrophoneTest {
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertEquals(2, ShadowAudioEffect.getAudioEffects().size)
         sink.onMicrophoneStopped(telephony)
-        assertEquals(AudioManager.MODE_RINGTONE, manager.mode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
     }
 
@@ -199,13 +199,21 @@ class TelephonyMicrophoneTest {
         sink.onMicrophoneStarted(telephony, config("telephony"))
         assertEquals(microphoneLog(), 2, ShadowAudioEffect.getAudioEffects().size)
         sink.onMicrophoneStopped(telephony)
-        assertEquals(AudioManager.MODE_RINGTONE, manager.mode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
-    @Test fun failedRecorderInitializationRestoresThePreviousMode() {
+    @Test fun endingCarPlayDoesNotOverrideAnotherCallsMode() {
+        sink.onMicrophoneStarted(telephony, config("telephony"))
+        awaitCapture()
+        manager.mode = AudioManager.MODE_IN_CALL
+        sink.onMicrophoneStopped(telephony)
+        assertEquals(AudioManager.MODE_IN_CALL, manager.mode)
+    }
+
+    @Test fun failedRecorderInitializationReleasesCommunicationMode() {
         manager.mode = AudioManager.MODE_RINGTONE
         sink.onMicrophoneStarted(telephony, config("telephony").copy(sampleRate = 1))
-        assertEquals(AudioManager.MODE_RINGTONE, manager.mode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertNull(recorder.get())
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
     }
