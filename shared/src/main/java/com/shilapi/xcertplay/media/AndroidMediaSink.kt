@@ -383,10 +383,10 @@ class AndroidMediaSink(
             carPlayTelephonyScoReleased = true
             val line = "Audio: released OEM Bluetooth SCO for CarPlay telephony"
             Log.i("xcertplay-usb", line)
-            onAudioDiagnostic(line)
+            runCatching { onAudioDiagnostic(line) }
         } catch (error: RuntimeException) {
             Log.w("xcertplay-usb", "could not release OEM Bluetooth SCO", error)
-            onAudioDiagnostic("Audio: could not release OEM Bluetooth SCO: ${error.message}")
+            runCatching { onAudioDiagnostic("Audio: could not release OEM Bluetooth SCO: ${error.message}") }
         }
     }
 
