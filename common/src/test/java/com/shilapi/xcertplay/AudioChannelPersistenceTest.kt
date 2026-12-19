@@ -19,6 +19,26 @@ class AudioChannelPersistenceTest {
         prefs.edit().clear().apply()
     }
 
+    @Test fun navigationDuckingKeepsPresetAndExistingRoutesWhenDisabled() {
+        assertEquals(30, AirPlayPersistence.effectiveNavigationMusicPercent(context))
+        AirPlayPersistence.saveMediaAudioChannel(context, 3)
+        AirPlayPersistence.saveNavigationAudioChannel(context, 14)
+        for (level in listOf(10, 30, 50, 70)) {
+            AirPlayPersistence.saveNavigationMusicPercent(context, level)
+            AirPlayPersistence.saveNavigationDucking(context, false)
+            assertEquals(100, AirPlayPersistence.effectiveNavigationMusicPercent(context))
+            AirPlayPersistence.saveNavigationDucking(context, true)
+            assertEquals(level, AirPlayPersistence.effectiveNavigationMusicPercent(context))
+        }
+        assertEquals(3, AirPlayPersistence.loadMediaAudioChannel(context))
+        assertEquals(14, AirPlayPersistence.loadNavigationAudioChannel(context))
+    }
+
+    @Test fun invalidDuckingSettingDoesNotMuteMusic() {
+        prefs.edit().putInt("navigation_music_percent", 0).apply()
+        assertEquals(30, AirPlayPersistence.navigationMusicPercent(context))
+    }
+
     @Test fun freshInstallUsesAutomaticRouting() {
         assertEquals(0, AirPlayPersistence.loadMediaAudioChannel(context))
         assertEquals(0, AirPlayPersistence.loadNavigationAudioChannel(context))

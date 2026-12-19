@@ -5,5 +5,8 @@
     <string name="contrib_audio_home_nav_channel_label">导航音频流</string>
     <string name="contrib_audio_home_nav_channel_note">0 表示自动路由。1–20 用于选择传统音频流编号，包括车机支持的厂商扩展输出。点选数值可试听。更改在重新连接后生效。</string>
     <string name="contrib_audio_home_toggle_audio_focus">音频焦点</string>
-    <string name="contrib_audio_home_toggle_audio_focus_desc">CarPlay 媒体向系统申请音频焦点；导航播报不会压低音乐。若开启后没有声音（部分车机焦点处理异常），请关闭本开关。更改在重新连接后生效。</string>
+    <string name="contrib_audio_home_toggle_audio_focus_desc">CarPlay 媒体向系统申请音频焦点。导航压低音乐可单独设置。若开启后没有声音（部分车机焦点处理异常），请关闭本开关。更改在重新连接后生效。</string>
+    <string name="nav_duck_title">导航播报时压低音乐</string>
+    <string name="nav_duck_description">仅调整 CarPlay 音乐，播完自动恢复。若车机已自动压低音乐，可关闭此项。更改立即生效。</string>
+    <string name="nav_music_level">播报时音乐保留音量</string>
 </resources>

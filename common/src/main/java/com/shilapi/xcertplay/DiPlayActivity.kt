@@ -879,6 +879,21 @@ class DiPlayActivity : ComponentActivity() {
             }
         }
         section(content, getString(R.string.audio_routing)) { card ->
+            fun applyDucking() {
+                CarPlayBackgroundSession.snapshot()?.sink?.setNavigationMusicPercent(
+                    AirPlayPersistence.effectiveNavigationMusicPercent(this))
+            }
+            toggle(card, getString(R.string.nav_duck_title), getString(R.string.nav_duck_description),
+                AirPlayPersistence.navigationDuckingEnabled(this)) { enabled ->
+                AirPlayPersistence.saveNavigationDucking(this, enabled)
+                applyDucking()
+            }
+            val levels = AirPlayPersistence.navigationMusicPresets
+            choice(card, getString(R.string.nav_music_level), levels.map { "$it%" },
+                levels.indexOf(AirPlayPersistence.navigationMusicPercent(this)), reconnects = false) {
+                AirPlayPersistence.saveNavigationMusicPercent(this, levels[it])
+                applyDucking()
+            }
             toggle(card, getString(R.string.contrib_audio_home_toggle_audio_focus), getString(R.string.contrib_audio_home_toggle_audio_focus_desc), AirPlayPersistence.loadAudioFocusEnabled(this)) { AirPlayPersistence.saveAudioFocusEnabled(this, it) }
             if (resources.getBoolean(R.bool.config_advanced_audio_channel_mapping)) {
                 toggle(card, getString(R.string.advanced_audio_channel_mapping),
@@ -3227,7 +3242,8 @@ class DiPlayActivity : ComponentActivity() {
                         appendLine("--- 最新音频 / Latest audio (diplay.log) ---")
                         appendLine("Saved channels music=${AirPlayPersistence.loadMediaAudioChannel(appContext)} " +
                             "nav=${AirPlayPersistence.loadNavigationAudioChannel(appContext)} " +
-                            "phone=${AirPlayPersistence.loadPhoneAudioChannel(appContext)}")
+                            "phone=${AirPlayPersistence.loadPhoneAudioChannel(appContext)} " +
+                            "navMusicPercent=${AirPlayPersistence.effectiveNavigationMusicPercent(appContext)}")
                         runCatching {
                             val audio = appContext.getSystemService(android.media.AudioManager::class.java)
                             if (audio != null) {

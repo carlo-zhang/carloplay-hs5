@@ -29,6 +29,16 @@ class DiagnosticLogFilterTest {
         assertEquals(lines.subList(50, 166), DiagnosticLogFilter.CALLS.select(lines).drop(1))
     }
 
+    @Test fun duckingSummaryShowsLatestTargetWithoutOtherFields() {
+        val summary = AudioReportSummary.describe(sequenceOf(
+            "Audio: navigation duck musicPercent=30 rampMs=120",
+            "Audio: navigation duck musicPercent=100 rampMs=400 extra=private",
+        ))
+        assertTrue(summary.contains("navigation duck musicPercent=100 rampMs=400"))
+        assertFalse(summary.contains("private"))
+        assertFalse(summary.contains("musicPercent=30"))
+    }
+
     @Test fun errorsIncludeExactlyFiftyLinesOnEitherSide() {
         val lines = (0..200).map { if (it == 100) "ERROR: write failed" else "line $it" }
         val selected = DiagnosticLogFilter.ERRORS.select(lines)

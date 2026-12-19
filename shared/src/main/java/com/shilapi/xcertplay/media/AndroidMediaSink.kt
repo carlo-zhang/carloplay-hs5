@@ -12,6 +12,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.shilapi.xcertplay.airplay.AudioCodecKind
@@ -39,9 +40,13 @@ internal fun audioTrackAttributesForFocus(track: AudioTrack, configured: AudioAt
 internal class AudioFocusCoordinator(
     context: Context?,
     private val enabled: Boolean,
+    private val ducking: NavigationDucking,
     private val report: (String) -> Unit = {},
 ) {
-    private data class Entry(val channel: AudioChannel, val attributes: AudioAttributes)
+    private class Entry(val channel: AudioChannel, val attributes: AudioAttributes, var applied: Float = 1f) {
+        var failureReported = false
+    }
+    private var focusVolume = FULL_VOLUME
 
     private val manager = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val active = LinkedHashMap<AudioTrack, Entry>()
@@ -61,17 +66,22 @@ internal class AudioFocusCoordinator(
 
     @Synchronized
     fun acquire(track: AudioTrack, channel: AudioChannel, attributes: AudioAttributes) {
-        if (!enabled || manager == null || channel == AudioChannel.NAVIGATION) return
+        if (channel == AudioChannel.NAVIGATION || (!enabled && channel != AudioChannel.MEDIA)) return
         active[track] = Entry(channel, attributes)
         refreshRequest()
+        updateVolume(track)
     }
 
     @Synchronized
     fun release(track: AudioTrack) {
-        if (active.remove(track) != null) refreshRequest()
+        if (active.remove(track) != null) {
+            if (active.isEmpty()) focusVolume = FULL_VOLUME
+            refreshRequest()
+        }
     }
 
     private fun refreshRequest() {
+        if (!enabled || manager == null) return
         val primary = active.values.maxByOrNull { it.channel.focusPriority() }
         if (primary == null) {
             request?.let { manager?.abandonAudioFocusRequest(it) }
@@ -100,7 +110,27 @@ internal class AudioFocusCoordinator(
     }
 
     private fun setVolume(volume: Float) {
-        active.keys.forEach { track -> runCatching { track.setStereoVolume(volume, volume) } }
+        if (active.isEmpty()) return
+        focusVolume = volume
+        active.keys.forEach(::updateVolume)
+    }
+
+    // Change only the individual player gain. Never write the head unit's stream volume.
+    @Synchronized
+    fun updateVolume(track: AudioTrack) {
+        val entry = active[track] ?: return
+        val music = if (entry.channel == AudioChannel.MEDIA) {
+            ducking.gain(SystemClock.elapsedRealtime())
+        } else FULL_VOLUME
+        val volume = NavigationDucking.volume(entry.channel, focusVolume, music)
+        if (volume == entry.applied) return
+        val result = runCatching { track.setVolume(volume) }.getOrNull()
+        if (result == AudioTrack.SUCCESS) {
+            entry.applied = volume
+        } else if (!entry.failureReported) {
+            entry.failureReported = true
+            report("Audio: player volume failed channel=${entry.channel} result=$result")
+        }
     }
 
     private fun AudioChannel.focusPriority(): Int = when (this) {
@@ -145,15 +175,18 @@ class AndroidMediaSink(
     /** True while Siri's speech-recognition stream or microphone is running. */
     private val onSpeechRecognitionAudioChanged: (Boolean) -> Unit = {},
     private val phoneChannel: Int = 0,
+    navigationMusicPercent: Int = 30,
 ) : MediaSink {
     private val reportAudio: (String) -> Unit = { message -> runCatching { onAudioDiagnostic(message) } }
     private val appContext = context?.applicationContext
     private val audioManager = appContext?.getSystemService(AudioManager::class.java)
-    private val audioFocusCoordinator = AudioFocusCoordinator(
-        appContext,
-        audioFocusEnabled,
-        reportAudio,
-    )
+    private val ducking = NavigationDucking(navigationMusicPercent, reportAudio)
+    private val audioFocusCoordinator = AudioFocusCoordinator(appContext, audioFocusEnabled, ducking, reportAudio)
+
+    fun setNavigationMusicPercent(percent: Int) {
+        ducking.configure(percent, SystemClock.elapsedRealtime())
+    }
+
     private val screenStateLock = Any()
     private val activeScreenTypes = mutableSetOf<Int>()
     private val defaultSurface = surface
@@ -498,6 +531,7 @@ class AndroidMediaSink(
             navigationChannel,
             phoneChannel,
             audioFocusCoordinator,
+            ducking,
             navigationStreamType,
             mediaBufferMillis,
             reportAudio,
@@ -917,6 +951,7 @@ private class AudioRenderer(
     private val navigationChannel: Int,
     private val phoneChannel: Int,
     private val audioFocusCoordinator: AudioFocusCoordinator,
+    private val ducking: NavigationDucking,
     private val navigationStreamType: Int,
     private val mediaBufferMillis: Int,
     private val report: (String) -> Unit,
@@ -1229,13 +1264,13 @@ private class AudioRenderer(
 
     /**
      * Shares a sink-level focus request across all active non-navigation renderers.
-     * Navigation guidance intentionally takes no focus: it overlays media without ducking it.
+     * Navigation guidance uses local media gain independently of system audio focus.
      */
     private fun requestAudioFocus() {
         val channel = mappedChannel ?: return
         val attributes = trackAttributes ?: return
         if (channel == AudioChannel.NAVIGATION) {
-            Log.i(TAG, "audio focus skipped channel=NAVIGATION; overlays without ducking")
+            Log.i(TAG, "audio focus skipped channel=NAVIGATION")
             return
         }
         track?.let { audioFocusCoordinator.acquire(it, channel, attributes) }
@@ -1486,11 +1521,17 @@ private class AudioRenderer(
                 break
             }
             if (count < writeLength) partialWritesThisWindow++
+            val guidance = mappedChannel == AudioChannel.NAVIGATION &&
+                NavigationDucking.audible(data, offset + written, count)
             written += count
             val framesWritten = count / frameBytes
             totalWrittenFrames += framesWritten
             writtenFramesThisWindow += framesWritten
             bufferProgress.written(count)
+            if (guidance) {
+                val pending = runCatching { bufferProgress.queuedBytes(track.playbackHeadPosition) }.getOrDefault(0L)
+                ducking.guidance(SystemClock.elapsedRealtime(), pending * 1000L / bytesPerSecond)
+            }
             lastPcmWriteNs = System.nanoTime()
             if (!playbackStarted) {
                 prebufferBytes += count
@@ -1505,6 +1546,7 @@ private class AudioRenderer(
     private fun startPlayback(track: AudioTrack) {
         diagnosticStage = "track-play"
         underrunsAtPlaybackStart = track.underrunCount
+        if (mappedChannel == AudioChannel.MEDIA) audioFocusCoordinator.updateVolume(track)
         track.play()
         playbackStarted = true
         report("Audio: play audioType=${format.audioType} channel=$mappedChannel bytes=$prebufferBytes " +
@@ -1513,6 +1555,7 @@ private class AudioRenderer(
 
     private fun maintainPlaybackBuffer() {
         val track = track ?: return
+        if (mappedChannel == AudioChannel.MEDIA && playbackStarted) audioFocusCoordinator.updateVolume(track)
         if (bufferProgress.shouldRebuffer(mappedChannel == AudioChannel.MEDIA, playbackStarted,
                 track.underrunCount > underrunsAtPlaybackStart, queue.isEmpty(), track.playbackHeadPosition)) {
             // The hardware buffer has actually drained. Pause without flushing or discarding PCM,

@@ -42,6 +42,9 @@ object AirPlayPersistence {
     private const val KEY_HEVC_ENABLED = "hevc_enabled"
     private const val KEY_HEVC_SOFTWARE_DECODER = "hevc_software_decoder"
     private const val KEY_ADVANCED_AUDIO_CHANNEL_MAPPING = "advanced_audio_channel_mapping"
+    val navigationMusicPresets = listOf(10, 30, 50, 70)
+    private const val KEY_NAV_DUCK = "navigation_duck_enabled"
+    private const val KEY_NAV_MUSIC = "navigation_music_percent"
     private const val KEY_AUDIO_FOCUS_ENABLED = "audio_focus_enabled"
     private const val KEY_MEDIA_AUDIO_CHANNEL = "media_audio_channel"
     private const val KEY_NAVIGATION_AUDIO_CHANNEL = "navigation_audio_channel"
@@ -186,6 +189,25 @@ object AirPlayPersistence {
             .putInt(KEY_NAVIGATION_STREAM_TYPE, streamType)
             .apply()
     }
+
+    fun navigationDuckingEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_NAV_DUCK, true)
+
+    fun saveNavigationDucking(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_NAV_DUCK, enabled).apply()
+    }
+
+    fun navigationMusicPercent(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_NAV_MUSIC, 30)
+            .takeIf { it in navigationMusicPresets } ?: 30
+
+    fun saveNavigationMusicPercent(context: Context, percent: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_NAV_MUSIC, percent.takeIf { it in navigationMusicPresets } ?: 30).apply()
+    }
+
+    fun effectiveNavigationMusicPercent(context: Context): Int =
+        if (navigationDuckingEnabled(context)) navigationMusicPercent(context) else 100
 
     fun loadAudioFocusEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

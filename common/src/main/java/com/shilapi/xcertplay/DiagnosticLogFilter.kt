@@ -49,6 +49,7 @@ internal object AudioReportSummary {
     fun describe(lines: Sequence<String>): String {
         val latest = linkedMapOf<String, String>()
         var focus = ""
+        var ducking = ""
         var mode = ""
         var mic = ""
         for (line in lines) {
@@ -56,6 +57,7 @@ internal object AudioReportSummary {
             val fields = field.findAll(line).associate { it.groupValues[1] to it.groupValues[2].take(36) }
             fun pick(vararg keys: String) = keys.mapNotNull { key -> fields[key]?.let { "$key=$it" } }.joinToString(" ")
             if ("Audio: telephony stage=" in line) mode = pick("stage", "mode", "sco")
+            if ("Audio: navigation duck " in line) ducking = pick("musicPercent", "rampMs")
             if ("Audio: media focus " in line) focus = pick("event", "granted", "change")
             if ("Microphone: stats type=telephony" in line) mic = pick("routedDeviceType", "allSilent", "udpSent")
             val type = fields["audioType"] ?: continue
@@ -77,6 +79,7 @@ internal object AudioReportSummary {
                 val status = latest[type] ?: if (type == "media" || type == "default") "no entry" else continue
                 appendLine("$type $status")
             }
+            if (ducking.isNotEmpty()) appendLine("navigation duck $ducking")
             if (focus.isNotEmpty()) appendLine("focus $focus")
             if (mode.isNotEmpty()) appendLine("call $mode")
             if (mic.isNotEmpty()) appendLine("mic $mic")
