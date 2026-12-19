@@ -5,6 +5,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.media.AudioManager
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
@@ -14,6 +17,7 @@ import android.util.Log
 import com.shilapi.xcertplay.airplay.CarPlayMediaButton
 import com.shilapi.xcertplay.airplay.CarPlayTelephonyButton
 import com.shilapi.xcertplay.orchestration.CarPlayController
+import com.shilapi.xcertplay.media.AndroidMediaSink
 
 /**
  * Direct steering-wheel bridge for the Hongqi HS5 Y22 Qisi system service.
@@ -54,6 +58,9 @@ internal object HongqiWheelControls {
     @Volatile private var bound = false
     @Volatile private var registered = false
     private var phoneLongPressHandled = false
+    private var phoneKeys = PhoneKeyPolicy()
+    private var sink: AndroidMediaSink? = null
+    private var diagnosticLog: SessionLogFile? = null
 
     private val listener = object : Binder() {
         init { attachInterface(null, LISTENER_DESCRIPTOR) }
@@ -89,6 +96,7 @@ internal object HongqiWheelControls {
             service = binder
             runCatching { binder.linkToDeath(binderDied, 0) }
             registered = register(binder)
+            AsyncDiagnosticLog.append(diagnosticLog, "Audio: telephony qisi registered=$registered")
             Log.i(TAG, "HS5 hard-key service connected; registered=$registered")
             if (!registered) scheduleReconnect()
         }
@@ -109,7 +117,10 @@ internal object HongqiWheelControls {
     }
 
     @Synchronized
-    fun attach(context: Context, next: CarPlayController) {
+    fun attach(context: Context, next: CarPlayController, renderer: AndroidMediaSink, log: SessionLogFile?) {
+        if (controller !== next) phoneKeys = PhoneKeyPolicy()
+        sink = renderer
+        diagnosticLog = log
         app = context.applicationContext
         controller = next
         phoneLongPressHandled = false
@@ -120,6 +131,8 @@ internal object HongqiWheelControls {
     fun detach(expected: CarPlayController?) {
         if (expected == null || controller !== expected) return
         controller = null
+        sink = null
+        diagnosticLog = null
         phoneLongPressHandled = false
         mainHandler.removeCallbacks(reconnect)
         val context = app
@@ -157,6 +170,32 @@ internal object HongqiWheelControls {
         if (controller != null) mainHandler.postDelayed(reconnect, RECONNECT_DELAY_MILLIS)
     }
 
+    private fun ringing(): Boolean = runCatching {
+        app?.getSystemService(AudioManager::class.java)?.mode == AudioManager.MODE_RINGTONE
+    }.getOrDefault(false)
+
+    fun onPhoneKey(event: KeyEvent, source: String): Boolean {
+        val target = controller ?: return false
+        if (event.keyCode != KeyEvent.KEYCODE_HEADSETHOOK &&
+            CarPlayTelephonyButton.forKeyCode(event.keyCode) == null) return false
+        val selector = phoneKeys.selector(event.keyCode, ringing(), sink?.isTelephonyActive() == true)
+            ?: return false
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            return sendPhoneKey(target, selector, source)
+        }
+        return true
+    }
+
+    private fun sendPhoneKey(target: CarPlayController, selector: Int, source: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val duplicate = phoneKeys.duplicate(now)
+        val queued = !duplicate && target.sendTelephonyButton(selector)
+        if (queued) phoneKeys.sent(now)
+        AsyncDiagnosticLog.append(diagnosticLog, "Audio: telephony key source=$source selector=$selector " +
+            "ringing=${ringing()} active=${sink?.isTelephonyActive()} duplicate=$duplicate queued=$queued")
+        return duplicate || queued
+    }
+
     private fun onHardKey(keyCode: Int, action: Int) {
         val target = controller ?: return
         val handled = when (action) {
@@ -166,7 +205,7 @@ internal object HongqiWheelControls {
                 KEY_PHONE -> {
                     // A ringing iPhone may not have opened its audio stream yet.
                     if (phoneLongPressHandled) true
-                    else target.sendTelephonyButton(CarPlayTelephonyButton.ANSWER_OR_END)
+                    else sendPhoneKey(target, CarPlayTelephonyButton.ANSWER_OR_END, "qisi-short")
                 }
                 KEY_VOICE -> target.requestSiri()
                 KEY_MODE -> true // Keep the factory mode key from producing an unrelated key event.
@@ -175,7 +214,7 @@ internal object HongqiWheelControls {
             ACTION_LONG_PRESS -> when (keyCode) {
                 KEY_PHONE -> if (!phoneLongPressHandled) {
                     phoneLongPressHandled = true
-                    target.sendTelephonyButton(CarPlayTelephonyButton.HANG_UP)
+                    sendPhoneKey(target, CarPlayTelephonyButton.HANG_UP, "qisi-long")
                 } else true
                 KEY_VOICE -> target.requestSiri()
                 else -> false
@@ -219,4 +258,17 @@ internal object HongqiWheelControls {
             data.recycle()
         }
     }.onFailure { Log.w(TAG, "hard-key transaction $code failed", it) }.getOrDefault(false)
+}
+
+/** All sources dispatch on the main looper. The dedicated phone key also works before audio starts. */
+internal class PhoneKeyPolicy {
+    private var lastSentMs: Long? = null
+
+    fun selector(code: Int, ringing: Boolean, active: Boolean): Int? =
+        if (code == KeyEvent.KEYCODE_HEADSETHOOK && (ringing || active)) CarPlayTelephonyButton.ANSWER_OR_END
+        else CarPlayTelephonyButton.forKeyCode(code)
+
+    fun duplicate(nowMs: Long): Boolean = lastSentMs?.let { nowMs - it in 0L until 350L } ?: false
+
+    fun sent(nowMs: Long) { lastSentMs = nowMs }
 }

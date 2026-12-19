@@ -31,7 +31,14 @@ jobs:
           --tests com.shilapi.xcertplay.media.AudioChannelMappingTest
           --tests com.shilapi.xcertplay.media.TelephonyMicrophoneTest
           --tests com.shilapi.xcertplay.media.MicrophoneCaptureStatsTest
+          --tests com.shilapi.xcertplay.airplay.AirPlayInfoPlistTest
+          --tests com.shilapi.xcertplay.media.MediaAudioBufferTest
+          --tests com.shilapi.xcertplay.media.AudioBufferProgressTest
           :common:testDebugUnitTest
+          --tests com.shilapi.xcertplay.DiagnosticLogFilterTest
+          --tests com.shilapi.xcertplay.DiagnosticReportPagesTest
+          --tests com.shilapi.xcertplay.DiagnosticRedactorTest
+          --tests com.shilapi.xcertplay.CarPlayMediaCallbackTest
           --tests com.shilapi.xcertplay.AudioChannelPersistenceTest
           :mobile:assembleDebug --stacktrace
       - name: Reports

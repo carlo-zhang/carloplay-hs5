@@ -13,7 +13,10 @@ internal class MicrophoneCaptureStats(
     private val report: (String) -> Unit,
     private val nowNs: () -> Long = System::nanoTime,
 ) {
-    private val metadata = metadata(config)
+    private val originalMetadata = metadata(config)
+    private var metadata = originalMetadata
+    private var pcmFrames = 0L
+    private var silentFrames = 0L
     private var windowStart = nowNs()
     private var readStart = windowStart
     private var capturedBytes = 0L
@@ -29,7 +32,13 @@ internal class MicrophoneCaptureStats(
     private var sendGapMaxNs = 0L
     private var routedDeviceType: Int? = null
 
-    fun started(routeType: Int?) {
+    fun frame(pcm: ByteArray) {
+        pcmFrames++
+        if (pcm.all { it == 0.toByte() }) silentFrames++
+    }
+
+    fun started(routeType: Int?, fallback: Boolean = false) {
+        metadata = if (fallback) originalMetadata.replace("source=VOICE_COMMUNICATION", "source=MIC") else originalMetadata
         routedDeviceType = routeType
         emit("Microphone: start $metadata routedDeviceType=${routeType ?: "unknown"}")
     }
@@ -72,7 +81,10 @@ internal class MicrophoneCaptureStats(
             "captureBytes=$capturedBytes reads=$reads zeroReads=$zeroReads readErrors=$readErrors " +
             "readMaxMs=${readMaxNs / 1_000_000} encodedFrames=$encodedFrames " +
             "emptyEncodedFrames=$emptyEncodedFrames udpSent=$udpSent sendErrors=$sendErrors " +
-            "sendGapMaxMs=${sendGapMaxNs / 1_000_000} ended=$ended")
+            "sendGapMaxMs=${sendGapMaxNs / 1_000_000} pcmFrames=$pcmFrames silentFrames=$silentFrames " +
+            "allSilent=${pcmFrames > 0 && silentFrames == pcmFrames} ended=$ended")
+        pcmFrames = 0
+        silentFrames = 0
         windowStart = now
         capturedBytes = 0
         reads = 0

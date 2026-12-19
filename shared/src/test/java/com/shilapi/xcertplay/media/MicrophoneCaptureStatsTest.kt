@@ -10,6 +10,21 @@ class MicrophoneCaptureStatsTest {
     private val config = MicrophoneConfig("telephony", 48_000, 1, 100, 20,
         InetAddress.getByName("198.51.100.20"), 54321, ByteArray(32) { 0x7f }, AudioCodecKind.OPUS)
 
+    @Test fun silentPcmIsReportedSeparatelyFromNoReadsAndResetsOnRetry() {
+        val reports = mutableListOf<String>()
+        val stats = MicrophoneCaptureStats(config, reports::add)
+        stats.frame(ByteArray(640))
+        stats.flush(ended = true)
+        assertTrue(reports.last().contains("pcmFrames=1 silentFrames=1 allSilent=true"))
+        stats.started(15, fallback = true)
+        stats.frame(byteArrayOf(1, 0))
+        stats.flush(ended = true)
+        assertTrue(reports.last().contains("source=MIC"))
+        assertTrue(reports.last().contains("pcmFrames=1 silentFrames=0 allSilent=false"))
+        stats.flush(ended = true)
+        assertTrue(reports.last().contains("pcmFrames=0 silentFrames=0 allSilent=false"))
+    }
+
     @Test fun aggregatesFiveSecondWindowsAndKeepsFinalPartialWindow() {
         var now = 0L
         val reports = mutableListOf<String>()

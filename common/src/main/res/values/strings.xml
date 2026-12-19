@@ -723,7 +723,7 @@
     <string name="report_page_number">Page %1$d / %2$d · selection copies this page only; sharing includes the full report.</string>
     <string name="diagnostic_log_filter_title">Log filter</string>
     <string name="diagnostic_log_filter">Log filter: %1$s</string>
-    <string-array name="diagnostic_log_filters"><item>Errors ±50 lines</item><item>Warnings and errors ±50 lines</item><item>Audio ±50 lines</item><item>Full logs</item></string-array>
+    <string-array name="diagnostic_log_filters"><item>Errors ±50 lines</item><item>Warnings and errors ±50 lines</item><item>Audio ±50 lines</item><item>Calls ±50 lines</item><item>Full logs</item></string-array>
     <string name="phone_audio_channel_label">Phone audio channel</string>
     <string name="phone_audio_channel_note">0 uses the system call route. Other channels depend on the head unit. Test the selected channel during a CarPlay call.</string>
 </resources>

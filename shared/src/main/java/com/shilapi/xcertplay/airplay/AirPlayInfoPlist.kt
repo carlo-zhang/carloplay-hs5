@@ -46,7 +46,7 @@ object AirPlayInfoPlist {
         )
         if (!config.disableAudioOutput) {
             info["audioLatencies"] = audioLatencies()
-            info["audioFormats"] = audioFormats(config.entertainmentSampleRate, config.microphone)
+            info["audioFormats"] = audioFormats(config)
         }
         info["extendedFeatures"] = listOf("vocoderInfo", "enhancedRequestCarUI")
         info["displays"] = displays
@@ -112,10 +112,8 @@ object AirPlayInfoPlist {
         )
     }
 
-    private fun audioFormats(
-        entertainmentRate: Int,
-        microphone: Boolean,
-    ): List<Map<String, Any?>> {
+    private fun audioFormats(config: AirPlayConfig): List<Map<String, Any?>> {
+        val microphone = config.microphone
         fun format(type: Int, audioType: String, outputFormats: Int, inputFormats: Int? = null): Map<String, Any?> {
             val entry = linkedMapOf<String, Any?>(
                 "type" to type,
@@ -126,23 +124,26 @@ object AirPlayInfoPlist {
             return entry
         }
 
-        val is48 = entertainmentRate == 48000
+        val is48 = config.entertainmentSampleRate == 48000
         val pcmVoice = 0x3fc
         val pcm = pcmVoice or (if (is48) 0xc000 else 0xc00)
         val pcmMono = 0x154 or (if (is48) 0x4000 else 0x400)
-        val opus = 0x70000000
+        val opus = if (config.opusPlayback) 0x70000000 else 0
+        // The uplink uses the negotiated downlink codec. Only offer duplex formats
+        // that the head unit can handle in both directions.
+        val duplexOpus = if (!microphone || config.opusRecording) opus else 0
         val aacLc = if (is48) 0x800000 else 0x400000
         val pcmInput = if (microphone) pcmMono else null
-        val wirelessInput = if (microphone) pcmMono or opus else null
+        val wirelessInput = if (microphone) pcmMono or duplexOpus else null
 
         return listOf(
             format(100, "compatibility", pcm, pcmInput),
             format(101, "compatibility", pcm),
-            format(100, "default", pcm or opus, wirelessInput),
+            format(100, "default", pcm or duplexOpus, wirelessInput),
             format(100, "alert", pcm or opus),
             format(100, "media", pcm),
-            format(100, "telephony", pcmMono or opus, wirelessInput),
-            format(100, "speechRecognition", pcmMono or opus, wirelessInput),
+            format(100, "telephony", pcmMono or duplexOpus, wirelessInput),
+            format(100, "speechRecognition", pcmMono or duplexOpus, wirelessInput),
             format(101, "default", pcm or opus),
             format(102, "media", aacLc),
         )

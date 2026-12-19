@@ -145,7 +145,13 @@ class CarPlayMediaEngine(
         val microphone = microphoneConfig(session, type, stream, format)
         if (microphone != null) pendingMicrophone[streamKey] = microphone
 
-        val capture = audioCaptureDirectory?.let { AudioPacketCapture(it, type) }
+        if (audioType == "telephony") {
+            val portProvided = ((stream["dataPort"] as? Number)?.toInt() ?: 0) in 1..65535
+            session.logDebug("Audio: telephony setup stream=$type codec=${format.codec} " +
+                "rate=${format.sampleRate} micEnabled=$microphoneEnabled uplink=${microphone != null} " +
+                "portProvided=$portProvided")
+        }
+        val capture = audioCaptureDirectory?.takeIf { audioType == "media" }?.let { AudioPacketCapture(it, type) }
         if (capture != null) audioCaptures[streamKey] = capture
         val audio = AudioStream(key, type, session::logDebug)
         val (dataPort, controlPort) = audio.listen(

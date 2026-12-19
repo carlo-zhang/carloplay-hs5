@@ -18,6 +18,22 @@ class CarPlayMediaCallbackTest {
     private val sent = mutableListOf<Int>()
     private val callback = CarPlayMediaCallback { index, _ -> sent += index }
 
+    @Test fun headsetUsesCallStateButDedicatedPhoneKeyAlwaysWorks() {
+        val policy = PhoneKeyPolicy()
+        assertEquals(null, policy.selector(KeyEvent.KEYCODE_HEADSETHOOK, false, false))
+        assertEquals(1, policy.selector(KeyEvent.KEYCODE_HEADSETHOOK, true, false))
+        assertEquals(1, policy.selector(KeyEvent.KEYCODE_HEADSETHOOK, false, true))
+        assertEquals(1, policy.selector(KeyEvent.KEYCODE_CALL, false, false))
+        assertEquals(3, policy.selector(KeyEvent.KEYCODE_ENDCALL, false, true))
+        assertEquals(null, policy.selector(KeyEvent.KEYCODE_MEDIA_NEXT, true, true))
+        assertEquals(false, policy.duplicate(1000))
+        policy.sent(1000)
+        assertEquals(true, policy.duplicate(1349))
+        assertEquals(false, policy.duplicate(1350))
+        press(KeyEvent.KEYCODE_HEADSETHOOK)
+        assertEquals(listOf(CarPlayMediaButton.PLAY_PAUSE), sent)
+    }
+
     @Test
     fun controllerPlayAndPauseAreExplicit() {
         callback.onPlay()

@@ -242,9 +242,31 @@ class TelephonyMicrophoneTest {
     @Config(shadows = [RejectingAudioManager::class])
     fun modeFailureDoesNotEscapeTheDownlinkCallback() {
         sink.onMicrophoneStarted(telephony, config("telephony"))
-        assertNull(recorder.get())
+        assertEquals(AudioRecord.RECORDSTATE_RECORDING, awaitCapture().recordingState)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
-        assertTrue(ShadowLog.getLogsForTag("xcertplay-usb").any { it.msg.contains("microphone start failed") })
+    }
+
+    @Test fun readFailureRetriesOnceWithMicAndUsesOneFramePerRead() {
+        val sources = CopyOnWriteArrayList<Int>()
+        val sizes = CopyOnWriteArrayList<Int>()
+        val finished = CountDownLatch(1)
+        ShadowAudioRecord.setSourceProvider { record ->
+            object : ShadowAudioRecord.AudioRecordSource {
+                override fun readInByteArray(buffer: ByteArray, offset: Int, size: Int, blocking: Boolean): Int {
+                    sources.add(record.audioSource)
+                    sizes.add(size)
+                    if (sources.size >= 2) finished.countDown()
+                    return AudioRecord.ERROR_DEAD_OBJECT
+                }
+            }
+        }
+        sink.onMicrophoneStarted(telephony, config("telephony"))
+        assertTrue(finished.await(5, TimeUnit.SECONDS))
+        sink.onMicrophoneStopped(telephony)
+        assertEquals(listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC), sources)
+        assertEquals(listOf(640, 640), sizes)
+        assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
     private fun awaitCapture(): AudioRecord {

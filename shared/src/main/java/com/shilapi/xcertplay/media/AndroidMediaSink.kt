@@ -137,7 +137,7 @@ class AndroidMediaSink(
     private val navigationStreamType: Int = AudioChannelMapper.DEFAULT_NAVIGATION_STREAM_TYPE,
     onScreenStreamActiveChanged: ((Int, Boolean) -> Unit)? = null,
     private val mediaBufferMillis: Int = MediaAudioBuffer.DEFAULT_MILLIS,
-    private val onAudioDiagnostic: (String) -> Unit = {},
+    onAudioDiagnostic: (String) -> Unit = {},
     /** True while any music ("media") audio stream is running; called from media threads. */
     private val onMediaAudioChanged: (Boolean) -> Unit = {},
     /** True while any CarPlay phone downlink is running; called from media threads. */
@@ -146,12 +146,13 @@ class AndroidMediaSink(
     private val onSpeechRecognitionAudioChanged: (Boolean) -> Unit = {},
     private val phoneChannel: Int = 0,
 ) : MediaSink {
+    private val reportAudio: (String) -> Unit = { message -> runCatching { onAudioDiagnostic(message) } }
     private val appContext = context?.applicationContext
     private val audioManager = appContext?.getSystemService(AudioManager::class.java)
     private val audioFocusCoordinator = AudioFocusCoordinator(
         appContext,
         audioFocusEnabled,
-        onAudioDiagnostic,
+        reportAudio,
     )
     private val screenStateLock = Any()
     private val activeScreenTypes = mutableSetOf<Int>()
@@ -275,13 +276,13 @@ class AndroidMediaSink(
     }
 
     override fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {
-        if (format.audioType == "telephony") reportCallRoute("playback-start")
-        audioRenderer(id, format).start()
-        if (format.audioType == "media") updateMediaAudio(id, true)
         if (format.audioType == "telephony") {
             releaseBluetoothScoForCarPlayTelephony()
-            updateTelephonyAudio(id, true)
+            reportCallRoute("playback-start")
         }
+        audioRenderer(id, format).start()
+        if (format.audioType == "media") updateMediaAudio(id, true)
+        if (format.audioType == "telephony") updateTelephonyAudio(id, true)
         if (format.audioType == "speechrecognition") updateSpeechRecognitionAudio(id, true, false)
     }
 
@@ -304,6 +305,8 @@ class AndroidMediaSink(
         }
         if (before != after) onMediaAudioChanged(after)
     }
+
+    fun isTelephonyActive(): Boolean = synchronized(telephonyAudioTypes) { telephonyAudioTypes.isNotEmpty() }
 
     private fun updateTelephonyAudio(id: AudioStreamId, active: Boolean) {
         val (before, after) = synchronized(telephonyAudioTypes) {
@@ -332,11 +335,15 @@ class AndroidMediaSink(
         try {
             if (config.audioType == "telephony") {
                 releaseBluetoothScoForCarPlayTelephony()
-                enterCommunicationMode(id)
+                try {
+                    enterCommunicationMode(id)
+                } catch (error: RuntimeException) {
+                    runCatching { reportAudio("Audio: telephony mode change failed error=${error.javaClass.simpleName}") }
+                }
                 reportCallRoute("microphone-start")
             }
             val uplink = microphoneUplinks.computeIfAbsent(id) {
-                MicrophoneUplink(config, onAudioDiagnostic, audioManager)
+                MicrophoneUplink(config, reportAudio, audioManager)
             }
             if (!uplink.start()) {
                 microphoneUplinks.remove(id, uplink)
@@ -346,7 +353,7 @@ class AndroidMediaSink(
             }
         } catch (error: Exception) {
             Log.e("xcertplay-usb", "microphone start failed stream=$id", error)
-            MicrophoneCaptureStats.reportStartFailure(config, error, onAudioDiagnostic)
+            MicrophoneCaptureStats.reportStartFailure(config, error, reportAudio)
             onMicrophoneStopped(id)
         }
     }
@@ -364,7 +371,7 @@ class AndroidMediaSink(
     private fun reportCallRoute(stage: String) {
         runCatching {
             val manager = audioManager ?: return
-            onAudioDiagnostic("Audio: telephony stage=$stage mode=${manager.mode} " +
+            reportAudio("Audio: telephony stage=$stage mode=${manager.mode} " +
                 "sco=${manager.isBluetoothScoOn} speaker=${manager.isSpeakerphoneOn} " +
                 "musicVolume=${manager.getStreamVolume(AudioManager.STREAM_MUSIC)} " +
                 "callVolume=${manager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)} " +
@@ -383,10 +390,10 @@ class AndroidMediaSink(
             carPlayTelephonyScoReleased = true
             val line = "Audio: released OEM Bluetooth SCO for CarPlay telephony"
             Log.i("xcertplay-usb", line)
-            runCatching { onAudioDiagnostic(line) }
+            runCatching { reportAudio(line) }
         } catch (error: RuntimeException) {
             Log.w("xcertplay-usb", "could not release OEM Bluetooth SCO", error)
-            runCatching { onAudioDiagnostic("Audio: could not release OEM Bluetooth SCO: ${error.message}") }
+            runCatching { reportAudio("Audio: could not release OEM Bluetooth SCO: ${error.message}") }
         }
     }
 
@@ -490,7 +497,7 @@ class AndroidMediaSink(
             audioFocusCoordinator,
             navigationStreamType,
             mediaBufferMillis,
-            onAudioDiagnostic,
+            reportAudio,
         ).also { audioRenderers[id] = it }
     }
 }
@@ -920,10 +927,12 @@ private class AudioRenderer(
     @Volatile private var started = false
     private var codec: MediaCodec? = null
     private var track: AudioTrack? = null
+    private val outputInfo = MediaCodec.BufferInfo()
     private var pcm = ByteArray(64 * 1024)
     private var playbackStarted = false
     private var prebufferBytes = 0
     private var startThresholdBytes = 0
+    private var bufferTarget: PlaybackBufferTarget? = null
     private var fadeApplied = false
     private var droppedPacketsLogged = false
     private var firstAacPayloadLogged = false
@@ -1137,7 +1146,9 @@ private class AudioRenderer(
         trackAttributes = audioTrackAttributesForFocus(built, attributes)
         diagnosticStage = "track-capacity"
         val capacityBytes = built.bufferSizeInFrames * frameBytes
-        startThresholdBytes = MediaAudioBuffer.startBytesFor(plan.startBytes, capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)
+        bufferTarget = PlaybackBufferTarget(selection.channel, bytesPerSecond, plan.startBytes,
+            capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)
+        startThresholdBytes = checkNotNull(bufferTarget).startBytes()
         val trackMetadata = runCatching {
             "api=${Build.VERSION.SDK_INT} trackState=${built.state} trackRate=${built.sampleRate} " +
                 "usage=${trackAttributes?.usage} contentType=${trackAttributes?.contentType} " +
@@ -1303,7 +1314,16 @@ private class AudioRenderer(
         val rtp = packet.rtp
         val timestampUs = sampleTimestampUs(packet.sample)
         when (format.codec) {
-            AudioCodecKind.LPCM -> writePcm(byteSwapS16(rtp.copyOfRange(12, rtp.size)))
+            AudioCodecKind.LPCM -> {
+                val size = (rtp.size - 12).coerceAtLeast(0) / frameBytes * frameBytes
+                if (size == 0) return
+                if (pcm.size < size) pcm = ByteArray(size)
+                for (index in 0 until size step 2) {
+                    pcm[index] = rtp[13 + index]
+                    pcm[index + 1] = rtp[12 + index]
+                }
+                writePcm(pcm, 0, size)
+            }
             AudioCodecKind.AAC_LC -> {
                 val accessUnit = rtp.copyOfRange(12, rtp.size)
                 if (accessUnit.isNotEmpty()) {
@@ -1344,7 +1364,12 @@ private class AudioRenderer(
     private fun feedCodec(payload: ByteArray, presentationTimeUs: Long) {
         val codec = codec ?: run { decoderUnavailablePackets++; return }
         diagnosticStage = "decoder-input"
-        val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        var index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        if (index < 0 && running) {
+            // Some hardware decoders block input until pending output is released.
+            drainCodec(codec)
+            index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        }
         if (index < 0) {
             inputDropped++
             if (inputDropped == 1) {
@@ -1378,7 +1403,7 @@ private class AudioRenderer(
 
     private fun drainCodec(codec: MediaCodec) {
         diagnosticStage = "decoder-output"
-        val info = MediaCodec.BufferInfo()
+        val info = outputInfo
         while (running) {
             diagnosticStage = "decoder-output"
             val index = codec.dequeueOutputBuffer(info, 0)
@@ -1448,7 +1473,9 @@ private class AudioRenderer(
             val writeLength = if (playbackStarted) {
                 length - written
             } else {
-                minOf(length - written, PREBUFFER_WRITE_CHUNK_BYTES)
+                val remaining = (startThresholdBytes - prebufferBytes).coerceAtLeast(1)
+                val aligned = (remaining + frameBytes - 1) / frameBytes * frameBytes
+                minOf(length - written, PREBUFFER_WRITE_CHUNK_BYTES, aligned)
             }
             val writeStarted = System.nanoTime()
             diagnosticStage = "track-write"
@@ -1492,15 +1519,17 @@ private class AudioRenderer(
         if (bufferProgress.shouldRebuffer(mappedChannel == AudioChannel.MEDIA, playbackStarted,
                 track.underrunCount > underrunsAtPlaybackStart, queue.isEmpty(), track.playbackHeadPosition)) {
             // The hardware buffer has actually drained. Pause without flushing or discarding PCM,
-            // then use the configured start threshold again when music resumes.
+            // then adjust only the next music prebuffer within the granted hardware capacity.
             track.pause()
             playbackStarted = false
             prebufferBytes = 0
             rebufferCount++
+            startThresholdBytes = checkNotNull(bufferTarget).onDrain(System.nanoTime())
+            report("Audio: music rebuffer count=$rebufferCount targetMs=${startThresholdBytes * 1000L / bytesPerSecond}")
         }
         // A short final burst may never reach the start threshold. Play it after a bounded wait.
         if (!playbackStarted && prebufferBytes > 0 && queue.isEmpty() &&
-            System.nanoTime() - lastPcmWriteNs >= BUFFER_TAIL_WAIT_NS) {
+            System.nanoTime() - lastPcmWriteNs >= checkNotNull(bufferTarget).tailWaitNs) {
             startPlayback(track)
         }
     }
@@ -1575,15 +1604,6 @@ private class AudioRenderer(
         }
     }
 
-    private fun byteSwapS16(source: ByteArray): ByteArray {
-        for (index in 0 until source.size - 1 step 2) {
-            val tmp = source[index]
-            source[index] = source[index + 1]
-            source[index + 1] = tmp
-        }
-        return source
-    }
-
     @Synchronized
     private fun release() {
         abandonAudioFocus()
@@ -1630,7 +1650,6 @@ private class AudioRenderer(
         const val OPUS_SEEK_PRE_ROLL_NANOS = 80_000_000L
         const val INPUT_TIMEOUT_US = 10_000L
         const val AUDIO_POLL_MILLIS = 10L
-        const val BUFFER_TAIL_WAIT_NS = 500_000_000L
         // Holds a burst after a Wi-Fi gap (~4 s of AAC) instead of dropping it.
         const val MAX_QUEUED_PACKETS = 192
         const val PREBUFFER_WRITE_CHUNK_BYTES = 2 * 1024

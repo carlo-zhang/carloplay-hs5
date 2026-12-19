@@ -88,8 +88,8 @@ android {
         applicationId = "com.shihab.diplay"
         minSdk = 28
         targetSdk = diplayAndroidApi
-        versionCode = 45
-        versionName = "0.1"
+        versionCode = 46
+        versionName = "0.2"
 
     }
 
@@ -105,6 +105,11 @@ android {
         sourceSets.getByName("main").assets.directories.add(
             it.absolutePath,
         )
+    }
+
+    if (carlocarOptimize) {
+        // The HS5 build never uses Picnic. Keep the rest of the provider's resources intact.
+        packaging.resources.excludes.add("org/bouncycastle/pqc/crypto/picnic/lowmc*.bin.properties")
     }
 
     signingConfigs {

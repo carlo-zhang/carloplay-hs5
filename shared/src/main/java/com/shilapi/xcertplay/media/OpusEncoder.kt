@@ -1,9 +1,35 @@
 package com.shilapi.xcertplay.media
 
 import android.media.MediaCodec
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.util.Log
 import java.io.Closeable
+
+/** Check the actual mono format and every rate used by the uplink before CarPlay negotiation. */
+data class OpusSupport(val playback: Boolean, val recording: Boolean) {
+    companion object {
+        fun detect(): OpusSupport {
+            val codecs = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS) }
+                .getOrNull() ?: return OpusSupport(false, false)
+            val playback = runCatching {
+                codecs.findDecoderForFormat(MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, 1)) != null
+            }.getOrDefault(false)
+            val recording = runCatching {
+                listOf(48_000, 64_000, 96_000).all {
+                    codecs.findEncoderForFormat(opusInputFormat(it)) != null
+                }
+            }.getOrDefault(false)
+            return OpusSupport(playback, recording)
+        }
+    }
+}
+
+private fun opusInputFormat(bitrate: Int) =
+    MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, 1).apply {
+        setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096)
+    }
 
 /**
  * Encodes 20 ms chunks of 48 kHz mono PCM into raw Opus access units for the CarPlay
@@ -11,22 +37,15 @@ import java.io.Closeable
  */
 internal class OpusEncoder(bitrate: Int) : Closeable {
     private val codec: MediaCodec? = try {
-        val format = MediaFormat.createAudioFormat(
-            MediaFormat.MIMETYPE_AUDIO_OPUS,
-            SAMPLE_RATE,
-            CHANNELS,
-        ).apply {
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_BYTES)
-        }
+        val format = opusInputFormat(bitrate)
         MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).also {
-            it.configure(
-                format,
-                null,
-                null,
-                MediaCodec.CONFIGURE_FLAG_ENCODE,
-            )
-            it.start()
+            try {
+                it.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                it.start()
+            } catch (error: Exception) {
+                runCatching { it.release() }
+                throw error
+            }
             Log.i(TAG, "Opus microphone encoder started bitrate=$bitrate")
         }
     } catch (error: Exception) {
@@ -36,7 +55,6 @@ internal class OpusEncoder(bitrate: Int) : Closeable {
     private val bufferInfo = MediaCodec.BufferInfo()
     private var presentationTimeUs = 0L
     private var closed = false
-    private var outputPackets = 0
 
     val available: Boolean get() = codec != null && !closed
 
@@ -97,14 +115,6 @@ internal class OpusEncoder(bitrate: Int) : Closeable {
                         buffer.limit(bufferInfo.offset + bufferInfo.size)
                         buffer.get(bytes)
                         output.add(bytes)
-                        outputPackets++
-                        if (outputPackets <= FIRST_PACKET_LOG_COUNT) {
-                            Log.i(
-                                TAG,
-                                "Opus microphone packet=$outputPackets bytes=${bytes.size} " +
-                                    "head=${bytes.copyOf(minOf(bytes.size, 16)).toHexString()}",
-                            )
-                        }
                     }
                     codec.releaseOutputBuffer(index, false)
                 }
@@ -131,11 +141,7 @@ internal class OpusEncoder(bitrate: Int) : Closeable {
 
     private companion object {
         const val TAG = "xcertplay-usb"
-        const val SAMPLE_RATE = 48_000
-        const val CHANNELS = 1
         const val INPUT_TIMEOUT_US = 10_000L
         const val INPUT_DURATION_US = 20_000L
-        const val MAX_INPUT_BYTES = 4_096
-        const val FIRST_PACKET_LOG_COUNT = 3
     }
 }

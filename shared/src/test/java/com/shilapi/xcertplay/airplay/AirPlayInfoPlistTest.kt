@@ -178,6 +178,23 @@ class AirPlayInfoPlistTest {
         assertEquals(75, compact["originYPixels"])
     }
 
+    @Test fun missingEncoderKeepsDuplexPcmAndPlaybackOnlyOpus() {
+        val config = AirPlayConfig("test", "02:00:00:00:00:02", "02:00:00:00:00:02", "366.0",
+            AirPlayDisplayConfig(1280, 720), microphone = true, opusRecording = false)
+        fun formats(c: AirPlayConfig) = (AirPlayInfoPlist.build(c)["audioFormats"] as List<*>).map { it as Map<*, *> }
+        val entries = formats(config)
+        for (name in listOf("telephony", "speechRecognition", "default")) {
+            val entry = entries.single { it["type"] == 100 && it["audioType"] == name }
+            assertEquals(0x4154, entry["audioInputFormats"])
+            assertEquals(0, (entry["audioOutputFormats"] as Int) and 0x70000000)
+        }
+        assertEquals(0x70000000, (entries.single { it["audioType"] == "alert" }["audioOutputFormats"] as Int) and 0x70000000)
+        formats(config.copy(opusPlayback = false, opusRecording = true)).forEach {
+            assertEquals(0, (it["audioOutputFormats"] as Int) and 0x70000000)
+            assertEquals(0, ((it["audioInputFormats"] as? Int) ?: 0) and 0x70000000)
+        }
+    }
+
     @Test
     fun microphoneInputsAreAdvertisedOnlyWhenEnabled() {
         val base = AirPlayConfig(

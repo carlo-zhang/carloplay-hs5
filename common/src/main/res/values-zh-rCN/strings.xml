@@ -723,7 +723,7 @@
     <string name="report_page_number">第 %1$d / %2$d 页 · 选择仅复制本页，分享包含完整报告。</string>
     <string name="diagnostic_log_filter_title">日志筛选</string>
     <string name="diagnostic_log_filter">日志筛选：%1$s</string>
-    <string-array name="diagnostic_log_filters"><item>错误及前后各50行</item><item>警告、错误及前后各50行</item><item>音频相关及前后各50行</item><item>完整日志</item></string-array>
+    <string-array name="diagnostic_log_filters"><item>错误及前后各50行</item><item>警告、错误及前后各50行</item><item>音频相关及前后各50行</item><item>通话专项及前后各50行</item><item>完整日志</item></string-array>
     <string name="phone_audio_channel_label">电话音道</string>
     <string name="phone_audio_channel_note">0 使用系统通话音道。其他编号取决于车机，请在 CarPlay 通话中验证所选音道。</string>
 </resources>

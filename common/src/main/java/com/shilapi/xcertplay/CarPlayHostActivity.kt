@@ -54,7 +54,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.shilapi.xcertplay.airplay.CarPlayMediaButton
-import com.shilapi.xcertplay.airplay.CarPlayTelephonyButton
 import com.shilapi.xcertplay.airplay.AirPlayConfig
 import com.shilapi.xcertplay.airplay.AirPlayDisplaySettings
 import com.shilapi.xcertplay.airplay.AirPlayPhysicalSizeBasis
@@ -1031,13 +1030,7 @@ class CarPlayHostActivity : ComponentActivity() {
             return true
         }
 
-        CarPlayTelephonyButton.forKeyCode(event.keyCode)?.let { button ->
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                val sent = controller?.sendTelephonyButton(button) == true
-                appendLog("Phone: key ${event.keyCode} button=$button sent=$sent")
-            }
-            return true
-        }
+        if (HongqiWheelControls.onPhoneKey(event, "activity")) return true
 
         // Keep DiPlay's existing steering-wheel/voice-key Siri handling intact.
         if (!CarPlayMediaButton.opensSiri(event.keyCode)) return super.dispatchKeyEvent(event)
@@ -3355,6 +3348,9 @@ class CarPlayHostActivity : ComponentActivity() {
         appendLog(requestSummary)
         appendLog(support.details)
         appendLog(effectiveSummary)
+        val opus = com.shilapi.xcertplay.media.OpusSupport.detect()
+        appendLog("Audio: telephony capabilities microphone=$microphoneAvailable " +
+            "opusPlayback=${opus.playback} opusRecording=${opus.recording}")
         return AirPlayConfig(
             deviceName = "DiPlay",
             deviceId = DiPlayBootstrap.deviceId(airPlayIdentity),
@@ -3365,6 +3361,8 @@ class CarPlayHostActivity : ComponentActivity() {
             rightHandDrive = rightHandDrive,
             hevc = hevcEnabled,
             microphone = microphoneAvailable,
+            opusPlayback = opus.playback,
+            opusRecording = opus.recording,
             manufacturer = normalizedManufacturer(),
             model = normalizedModel(),
             oemLabel = oemLabel,
@@ -3554,11 +3552,7 @@ class CarPlayHostActivity : ComponentActivity() {
             },
             mediaBufferMillis = AirPlayPersistence.loadMediaBufferMillis(this),
             onAudioDiagnostic = { message ->
-                if (message.startsWith("Microphone: ")) {
-                    AsyncDiagnosticLog.append(diagnosticLog, message)
-                } else {
-                    diagnosticLog?.append(formattedLogLine(message, System.currentTimeMillis()))
-                }
+                AsyncDiagnosticLog.append(diagnosticLog, message)
             },
             onMediaAudioChanged = { active ->
                 CarPlayMediaKeys.onMediaAudioChanged(active)
@@ -3598,7 +3592,6 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayMediaEngine(
             sink = sink,
             microphoneEnabled = microphoneAvailable,
-            audioCaptureDirectory = audioCaptureDirectory(),
         )
 
     private fun createSessionListener(controllerGeneration: Int): AirPlaySessionListener =
@@ -3733,7 +3726,7 @@ class CarPlayHostActivity : ComponentActivity() {
             createStatusReporter(generation),
         )
         CarPlayMediaKeys.attach(this, snapshot.controller)
-        HongqiWheelControls.attach(this, snapshot.controller)
+        HongqiWheelControls.attach(this, snapshot.controller, snapshot.sink, sessionLog)
         snapshot.sink.setScreenStreamActiveChangedListener { type, active ->
             onScreenStreamStateChanged(restartGeneration, type, active)
         }
@@ -3837,7 +3830,7 @@ class CarPlayHostActivity : ComponentActivity() {
         )
         controller = next
         CarPlayMediaKeys.attach(this, next)
-        HongqiWheelControls.attach(this, next)
+        HongqiWheelControls.attach(this, next, renderer, sessionLog)
         if (airPlayConfig.videoInCar) CarPlayVideo.attach(this, next)
         val display = CarPlaySessionDisplay(
             airPlayConfig.main.widthPixels, airPlayConfig.main.heightPixels,
@@ -3945,11 +3938,6 @@ class CarPlayHostActivity : ComponentActivity() {
                 Log.w(TAG, "Could not send AirPlay dark mode update", error)
             }
         }
-    }
-
-    private fun audioCaptureDirectory(): File? {
-        if (!File(filesDir, AUDIO_CAPTURE_MARKER).isFile) return null
-        return File(filesDir, AUDIO_CAPTURE_DIRECTORY)
     }
 
     private fun scheduleDisplaySize(width: Int, height: Int) {
@@ -4582,8 +4570,6 @@ class CarPlayHostActivity : ComponentActivity() {
         const val RECONNECT_DELAY_MILLIS = 2_000L
         const val IAP_TUNNEL_RECONNECT_DELAY_MILLIS = 15_000L
         const val CONTROLLER_CLOSE_TIMEOUT_MILLIS = 4_000L
-        const val AUDIO_CAPTURE_MARKER = "audio-capture.enabled"
-        const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
         const val PROTOCOL_TRACE_PREFIX = "TRACE "
         const val SETTINGS_SWIPE_DISTANCE_DP = 72
         const val SETTINGS_SWIPE_DIRECTION_RATIO = 1.15f

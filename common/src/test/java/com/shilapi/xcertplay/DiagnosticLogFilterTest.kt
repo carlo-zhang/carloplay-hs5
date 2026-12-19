@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticLogFilterTest {
+    @Test fun callsIncludeKeyEventsAndMicrophoneButNotStandaloneMusic() {
+        val lines = List(250) { "line $it" }.toMutableList()
+        lines[0] = "audio stats audioType=media"
+        lines[100] = "Audio: telephony key source=qisi"
+        lines[115] = "Microphone: stats type=telephony allSilent=true"
+        assertEquals(lines.subList(50, 166), DiagnosticLogFilter.CALLS.select(lines).drop(1))
+    }
+
     @Test fun errorsIncludeExactlyFiftyLinesOnEitherSide() {
         val lines = (0..200).map { if (it == 100) "ERROR: write failed" else "line $it" }
         val selected = DiagnosticLogFilter.ERRORS.select(lines)

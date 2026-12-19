@@ -42,6 +42,7 @@ internal class MicrophoneUplink(
     @Volatile private var effects: List<AudioEffect> = emptyList()
     private var thread: Thread? = null
 
+    @Synchronized
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return true
 
@@ -79,34 +80,6 @@ internal class MicrophoneUplink(
             return false
         }
         val bufferSize = maxOf(minBuffer * 2, config.frameBytes * 4)
-        val nextRecorder = try {
-            AudioRecord.Builder()
-                .setAudioSource(source)
-                .setAudioFormat(
-                    AndroidAudioFormat.Builder()
-                        .setEncoding(AndroidAudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(config.sampleRate)
-                        .setChannelMask(channelMask)
-                        .build(),
-                )
-                .setBufferSizeInBytes(bufferSize)
-                .build()
-        } catch (error: Exception) {
-            Log.e(TAG, "microphone recorder creation failed", error)
-            stats.failure(MicrophoneFailureStage.RECORDER_CREATION, error)
-            nextEncoder?.close()
-            running.set(false)
-            return false
-        }
-        if (nextRecorder.state != AudioRecord.STATE_INITIALIZED) {
-            Log.w(TAG, "microphone recorder failed to initialize")
-            stats.failure(MicrophoneFailureStage.RECORDER_INITIALIZATION, code = nextRecorder.state)
-            nextRecorder.release()
-            nextEncoder?.close()
-            running.set(false)
-            return false
-        }
-
         val nextSocket = try {
             DatagramSocket(null).apply {
                 reuseAddress = true
@@ -115,21 +88,21 @@ internal class MicrophoneUplink(
         } catch (error: Exception) {
             Log.e(TAG, "microphone socket creation failed", error)
             stats.failure(MicrophoneFailureStage.SOCKET_CREATION, error)
-            nextRecorder.release()
             nextEncoder?.close()
             running.set(false)
             return false
         }
 
-        recorder = nextRecorder
         socket = nextSocket
         opusEncoder = nextEncoder
         return try {
-            preferCarMicrophone(nextRecorder)
-            if (config.audioType == "telephony") effects = voiceEffects(nextRecorder.audioSessionId)
-            nextRecorder.startRecording()
-            stats.started(routeType(nextRecorder))
-            thread = Thread({ capture(nextRecorder, nextSocket) }, "carplay-mic").apply {
+            val nextRecorder = try {
+                openRecorder(source, channelMask, bufferSize)
+            } catch (error: RuntimeException) {
+                if (error is SecurityException || !canRetry()) throw error
+                retryRecorder("start", channelMask, bufferSize)
+            }
+            thread = Thread({ capture(nextRecorder, nextSocket, channelMask, bufferSize) }, "carplay-mic").apply {
                 isDaemon = true
                 start()
             }
@@ -140,6 +113,45 @@ internal class MicrophoneUplink(
             release()
             false
         }
+    }
+
+    private var retryUsed = false
+
+    private fun canRetry() = config.audioType == "telephony" && !retryUsed && running.get()
+
+    // Keep the original socket, encoder and RTP counters across an input failure.
+    @Synchronized
+    private fun retryRecorder(reason: String, channelMask: Int, bufferSize: Int): AudioRecord {
+        check(canRetry())
+        retryUsed = true
+        releaseRecorder()
+        runCatching { onDiagnostic("Microphone: retry type=telephony source=MIC reason=$reason") }
+        return openRecorder(MediaRecorder.AudioSource.MIC, channelMask, bufferSize)
+    }
+
+    @Synchronized
+    private fun openRecorder(source: Int, channelMask: Int, bufferSize: Int): AudioRecord {
+        check(running.get())
+        val record = AudioRecord.Builder()
+            .setAudioSource(source)
+            .setAudioFormat(
+                AndroidAudioFormat.Builder()
+                    .setEncoding(AndroidAudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(config.sampleRate)
+                    .setChannelMask(channelMask)
+                    .build(),
+            )
+            .setBufferSizeInBytes(bufferSize)
+            .build()
+        recorder = record
+        check(record.state == AudioRecord.STATE_INITIALIZED)
+        preferCarMicrophone(record)
+        if (config.audioType == "telephony") effects = voiceEffects(record.audioSessionId)
+        check(running.get())
+        record.startRecording()
+        check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+        stats.started(routeType(record), fallback = retryUsed)
+        return record
     }
 
     private fun preferCarMicrophone(record: AudioRecord) {
@@ -207,38 +219,47 @@ internal class MicrophoneUplink(
         }
     }
 
-    private fun capture(recorder: AudioRecord, socket: DatagramSocket) {
+    private fun capture(initial: AudioRecord, socket: DatagramSocket, channelMask: Int, bufferSize: Int) {
+        var active = initial
         val frame = ByteArray(config.frameBytes)
-        val readBuffer = ByteArray(maxOf(frame.size, MIN_READ_BYTES))
         val counters = MicrophoneCounters()
-        val routeInfo = { routeType(recorder) }
+        val routeInfo = { routeType(active) }
         var filled = 0
+        var emptySince = 0L
         try {
             while (running.get()) {
                 stats.reading()
-                val count = recorder.read(readBuffer, 0, readBuffer.size, AudioRecord.READ_BLOCKING)
-                stats.read(count)
-                if (count < 0) {
-                    if (running.get()) {
-                        Log.e(TAG, "microphone read failed code=$count")
-                        stats.failure(MicrophoneFailureStage.READ, code = count)
-                    }
-                    return
+                val count = try {
+                    active.read(frame, filled, frame.size - filled, AudioRecord.READ_BLOCKING)
+                } catch (error: RuntimeException) {
+                    if (error is SecurityException || !canRetry()) throw error
+                    AudioRecord.ERROR
                 }
+                if (!running.get()) break
+                stats.read(count)
                 if (count == 0) {
-                    stats.flush(routeType = routeInfo)
+                    val now = System.nanoTime()
+                    if (emptySince == 0L) emptySince = now
+                    if (now - emptySince < EMPTY_READ_TIMEOUT_NS) {
+                        stats.flush(routeType = routeInfo)
+                        Thread.sleep(5)
+                        continue
+                    }
+                }
+                emptySince = 0L
+                if (count <= 0) {
+                    stats.failure(MicrophoneFailureStage.READ, code = count)
+                    if (!canRetry()) break
+                    stats.flush(ended = true, routeType = routeInfo)
+                    active = retryRecorder(if (count == 0) "empty" else "read", channelMask, bufferSize)
+                    filled = 0
                     continue
                 }
-                var offset = 0
-                while (offset < count && running.get()) {
-                    val copied = minOf(frame.size - filled, count - offset)
-                    readBuffer.copyInto(frame, filled, offset, offset + copied)
-                    filled += copied
-                    offset += copied
-                    if (filled == frame.size) {
-                        sendFrame(socket, counters, frame)
-                        filled = 0
-                    }
+                filled += count
+                if (filled == frame.size && running.get()) {
+                    stats.frame(frame)
+                    sendFrame(socket, counters, frame)
+                    filled = 0
                 }
                 stats.flush(routeType = routeInfo)
             }
@@ -255,11 +276,12 @@ internal class MicrophoneUplink(
     }
 
     private fun sendFrame(socket: DatagramSocket, counters: MicrophoneCounters, frame: ByteArray) {
-        val bodies = if (config.codec == AudioCodecKind.OPUS) {
-            opusEncoder?.encode(frame).orEmpty()
-        } else {
-            listOf(MicrophonePacketizer.toWirePcm(frame))
+        if (config.codec != AudioCodecKind.OPUS) {
+            stats.encoded(1, 0)
+            sendPacket(socket, counters, MicrophonePacketizer.toWirePcm(frame), config.samplesPerPacket)
+            return
         }
+        val bodies = opusEncoder?.encode(frame).orEmpty()
         stats.encoded(bodies.size, if (bodies.isEmpty()) 1 else bodies.count { it.isEmpty() })
         bodies.forEach { body ->
             sendPacket(
@@ -324,6 +346,16 @@ internal class MicrophoneUplink(
     @Synchronized
     private fun release() {
         running.set(false)
+        releaseRecorder()
+        val currentSocket = socket
+        socket = null
+        runCatching { currentSocket?.close() }
+        val currentEncoder = opusEncoder
+        opusEncoder = null
+        currentEncoder?.close()
+    }
+
+    private fun releaseRecorder() {
         val currentEffects = effects
         effects = emptyList()
         currentEffects.forEach(::releaseEffect)
@@ -334,21 +366,11 @@ internal class MicrophoneUplink(
         } catch (_: Exception) {
             // Best effort.
         }
-        val currentSocket = socket
-        socket = null
-        try {
-            currentSocket?.close()
-        } catch (_: Exception) {
-            // Best effort.
-        }
-        val currentEncoder = opusEncoder
-        opusEncoder = null
-        currentEncoder?.close()
     }
 
     private companion object {
         const val TAG = "xcertplay-usb"
-        const val MIN_READ_BYTES = 2_048
+        const val EMPTY_READ_TIMEOUT_NS = 1_500_000_000L
         const val CLOSE_JOIN_MILLIS = 500L
     }
 }
