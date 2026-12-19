@@ -88,8 +88,8 @@ android {
         applicationId = "com.shihab.diplay"
         minSdk = 28
         targetSdk = diplayAndroidApi
-        versionCode = 47
-        versionName = "0.2.1"
+        versionCode = 48
+        versionName = "0.2.2"
 
     }
 

@@ -41,7 +41,7 @@ internal object HongqiWheelControls {
     // Values used by the HS5 Y22 factory Carlink build.
     private const val KEY_PREVIOUS = 0x58
     private const val KEY_NEXT = 0x57
-    private const val KEY_PHONE = 0x05
+    private const val KEY_PHONE = KeyEvent.KEYCODE_CALL // Qisi 0x05
     private const val KEY_VOICE = 0x103
     private const val KEY_MODE = 0x6e
     private val KEYS = intArrayOf(KEY_PREVIOUS, KEY_NEXT, KEY_PHONE, KEY_VOICE, KEY_MODE)
@@ -176,23 +176,25 @@ internal object HongqiWheelControls {
 
     fun onPhoneKey(event: KeyEvent, source: String): Boolean {
         val target = controller ?: return false
-        if (event.keyCode != KeyEvent.KEYCODE_HEADSETHOOK &&
-            CarPlayTelephonyButton.forKeyCode(event.keyCode) == null) return false
-        val selector = phoneKeys.selector(event.keyCode, ringing(), sink?.isTelephonyActive() == true)
-            ?: return false
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            return sendPhoneKey(target, selector, source)
-        }
-        return true
+        if (event.keyCode != KEY_PHONE && event.keyCode != KeyEvent.KEYCODE_ENDCALL &&
+            event.keyCode != KeyEvent.KEYCODE_HEADSETHOOK) return false
+        return dispatchPhoneKey(target, event.keyCode, source,
+            press = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
     }
 
-    private fun sendPhoneKey(target: CarPlayController, selector: Int, source: String): Boolean {
+    private fun dispatchPhoneKey(
+        target: CarPlayController, code: Int, source: String, press: Boolean = true,
+    ): Boolean {
+        val ringing = ringing()
+        val active = sink?.isTelephonyActive() == true
+        val selector = CarPlayTelephonyButton.forKeyCode(code, ringing, active) ?: return false
+        if (!press) return true
         val now = SystemClock.elapsedRealtime()
         val duplicate = phoneKeys.duplicate(now)
         val queued = !duplicate && target.sendTelephonyButton(selector)
         if (queued) phoneKeys.sent(now)
         AsyncDiagnosticLog.append(diagnosticLog, "Audio: telephony key source=$source selector=$selector " +
-            "ringing=${ringing()} active=${sink?.isTelephonyActive()} duplicate=$duplicate queued=$queued")
+            "ringing=$ringing active=$active duplicate=$duplicate queued=$queued")
         return duplicate || queued
     }
 
@@ -202,11 +204,7 @@ internal object HongqiWheelControls {
             ACTION_SHORT_PRESS -> when (keyCode) {
                 KEY_PREVIOUS -> target.sendMediaButton(CarPlayMediaButton.PREVIOUS)
                 KEY_NEXT -> target.sendMediaButton(CarPlayMediaButton.NEXT)
-                KEY_PHONE -> {
-                    // A ringing iPhone may not have opened its audio stream yet.
-                    if (phoneLongPressHandled) true
-                    else sendPhoneKey(target, CarPlayTelephonyButton.ANSWER_OR_END, "qisi-short")
-                }
+                KEY_PHONE -> phoneLongPressHandled || dispatchPhoneKey(target, KEY_PHONE, "qisi-short")
                 KEY_VOICE -> target.requestSiri()
                 KEY_MODE -> true // Keep the factory mode key from producing an unrelated key event.
                 else -> false
@@ -214,7 +212,7 @@ internal object HongqiWheelControls {
             ACTION_LONG_PRESS -> when (keyCode) {
                 KEY_PHONE -> if (!phoneLongPressHandled) {
                     phoneLongPressHandled = true
-                    sendPhoneKey(target, CarPlayTelephonyButton.HANG_UP, "qisi-long")
+                    dispatchPhoneKey(target, KeyEvent.KEYCODE_ENDCALL, "qisi-long")
                 } else true
                 KEY_VOICE -> target.requestSiri()
                 else -> false
@@ -260,13 +258,9 @@ internal object HongqiWheelControls {
     }.onFailure { Log.w(TAG, "hard-key transaction $code failed", it) }.getOrDefault(false)
 }
 
-/** All sources dispatch on the main looper. The dedicated phone key also works before audio starts. */
+/** Deduplicate Qisi, activity and media-session events on the main looper. */
 internal class PhoneKeyPolicy {
     private var lastSentMs: Long? = null
-
-    fun selector(code: Int, ringing: Boolean, active: Boolean): Int? =
-        if (code == KeyEvent.KEYCODE_HEADSETHOOK && (ringing || active)) CarPlayTelephonyButton.ANSWER_OR_END
-        else CarPlayTelephonyButton.forKeyCode(code)
 
     fun duplicate(nowMs: Long): Boolean = lastSentMs?.let { nowMs - it in 0L until 350L } ?: false
 
