@@ -2,6 +2,8 @@ package com.shilapi.xcertplay.media
 
 import android.media.AudioFormat as AndroidAudioFormat
 import android.media.AudioRecord
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
@@ -27,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class MicrophoneUplink(
     private val config: MicrophoneConfig,
     private val onDiagnostic: (String) -> Unit = {},
+    private val audioManager: AudioManager? = null,
 ) : Closeable {
     private val running = AtomicBoolean(false)
     private val stats = MicrophoneCaptureStats(config, report = { message ->
@@ -122,6 +125,7 @@ internal class MicrophoneUplink(
         socket = nextSocket
         opusEncoder = nextEncoder
         return try {
+            preferCarMicrophone(nextRecorder)
             if (config.audioType == "telephony") effects = voiceEffects(nextRecorder.audioSessionId)
             nextRecorder.startRecording()
             stats.started(routeType(nextRecorder))
@@ -135,6 +139,32 @@ internal class MicrophoneUplink(
             stats.failure(MicrophoneFailureStage.RECORDING, error)
             release()
             false
+        }
+    }
+
+    private fun preferCarMicrophone(record: AudioRecord) {
+        if (config.audioType != "telephony") return
+        try {
+            val inputs = audioManager?.getDevices(AudioManager.GET_DEVICES_INPUTS).orEmpty()
+            val microphone = inputs.firstOrNull {
+                it.isSource && it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+            }
+            val result = when {
+                microphone == null -> "system-default-no-built-in"
+                record.setPreferredDevice(microphone) -> "built-in-requested"
+                else -> "system-default-request-rejected"
+            }
+            // Preference acceptance does not prove the HAL's actual route. Capture stats below
+            // query routedDevice after recording starts and throughout the stream.
+            val message = "Microphone: input type=telephony selection=$result " +
+                "preferredType=${microphone?.type ?: "none"} " +
+                "availableInputTypes=${inputs.map { it.type }.distinct()}"
+            Log.i(TAG, message)
+            runCatching { onDiagnostic(message) }
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "could not select built-in microphone; using system call input", error)
+            runCatching { onDiagnostic("Microphone: input type=telephony selection=system-default " +
+                "error=${error.javaClass.simpleName}") }
         }
     }
 

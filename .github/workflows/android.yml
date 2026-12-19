@@ -29,6 +29,8 @@ jobs:
           ./gradlew :shared:testDebugUnitTest
           --tests com.shilapi.xcertplay.airplay.CarPlayTelephonyButtonTest
           --tests com.shilapi.xcertplay.media.AudioChannelMappingTest
+          --tests com.shilapi.xcertplay.media.TelephonyMicrophoneTest
+          --tests com.shilapi.xcertplay.media.MicrophoneCaptureStatsTest
           :common:testDebugUnitTest
           --tests com.shilapi.xcertplay.AudioChannelPersistenceTest
           :mobile:assembleDebug --stacktrace

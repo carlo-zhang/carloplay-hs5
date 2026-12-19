@@ -1,4 +1,4 @@
-# CarloPlay HS5
+# carlo-carplay-HongQiHS5
 
 红旗 HS5 安卓车机 CarPlay 项目，针对 Qisi 车机服务及 Android 9 适配。
 
@@ -27,8 +27,8 @@
 
 需要 JDK 25、Android SDK 36、Build Tools 36.0.0 和 NDK 28.2.13676358。
 
-    git clone https://github.com/carlo-zhang/carloplay-hs5.git
-    cd carloplay-hs5
+    git clone https://github.com/carlo-zhang/carlo-carplay-HongQiHS5.git
+    cd carlo-carplay-HongQiHS5
     ./gradlew :mobile:assembleDebug
 
 普通源码构建用于检查界面和安装兼容性。可连接 iPhone 的独立车机包需在本机提供认证素材及安装签名，具体见 [构建说明](docs/BUILD.md)。

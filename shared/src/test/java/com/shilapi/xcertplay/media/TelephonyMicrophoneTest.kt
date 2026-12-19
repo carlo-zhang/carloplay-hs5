@@ -3,6 +3,7 @@ package com.shilapi.xcertplay.media
 import android.Manifest
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioDeviceInfo
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
@@ -29,6 +30,8 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowAudioEffect
 import org.robolectric.shadows.ShadowAudioManager
 import org.robolectric.shadows.ShadowAudioRecord
+import org.robolectric.shadows.AudioDeviceInfoBuilder
+import org.robolectric.util.ReflectionHelpers
 import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
@@ -96,6 +99,38 @@ class TelephonyMicrophoneTest {
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertEquals(MediaRecorder.AudioSource.VOICE_RECOGNITION, record.audioSource)
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
+    }
+
+    @Test fun telephonyPrefersTheCarMicrophoneOverBluetoothInput() {
+        val bluetooth = inputDevice(AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+        val builtIn = inputDevice(AudioDeviceInfo.TYPE_BUILTIN_MIC)
+        shadowOf(manager).setInputDevices(listOf(bluetooth, builtIn))
+        sink.onMicrophoneStarted(telephony, config("telephony"))
+        val record = awaitCapture()
+        assertSame(builtIn, record.preferredDevice)
+        assertEquals(AudioRecord.RECORDSTATE_RECORDING, record.recordingState)
+        assertEquals(MediaRecorder.AudioSource.VOICE_COMMUNICATION, record.audioSource)
+    }
+
+    @Test fun noAdvertisedBuiltInMicrophoneKeepsSystemCallCaptureAvailable() {
+        shadowOf(manager).setInputDevices(emptyList())
+        sink.onMicrophoneStarted(telephony, config("telephony"))
+        val record = awaitCapture()
+        assertNull(record.preferredDevice)
+        assertEquals(AudioRecord.RECORDSTATE_RECORDING, record.recordingState)
+    }
+
+    @Test fun speechRecognitionKeepsItsSystemSelectedInput() {
+        shadowOf(manager).setInputDevices(listOf(inputDevice(AudioDeviceInfo.TYPE_BUILTIN_MIC)))
+        sink.onMicrophoneStarted(speechRecognition, config("speechrecognition"))
+        assertNull(awaitCapture().preferredDevice)
+    }
+
+    private fun inputDevice(type: Int): AudioDeviceInfo {
+        val device = AudioDeviceInfoBuilder.newBuilder().setType(type).build()
+        val port = ReflectionHelpers.getField<Any>(device, "mPort")
+        ReflectionHelpers.setField(port, "mRole", 1) // AudioPort.ROLE_SOURCE
+        return device
     }
 
     @Test fun microphoneMetadataAndFinalCountersReachTheAudioDiagnosticCallback() {

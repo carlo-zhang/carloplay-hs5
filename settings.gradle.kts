@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "carloplay-hs5"
+rootProject.name = "carlo-carplay-HongQiHS5"
 include(":common", ":mobile", ":shared")

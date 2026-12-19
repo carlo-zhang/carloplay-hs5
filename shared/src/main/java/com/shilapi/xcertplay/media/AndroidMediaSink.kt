@@ -330,12 +330,14 @@ class AndroidMediaSink(
     override fun onMicrophoneStarted(id: AudioStreamId, config: MicrophoneConfig) {
         // This callback runs on the downlink thread; microphone failures must not stop playback.
         try {
-        if (config.audioType == "telephony") {
-            releaseBluetoothScoForCarPlayTelephony()
-            enterCommunicationMode(id)
-            reportCallRoute("microphone-start")
-        }
-            val uplink = microphoneUplinks.computeIfAbsent(id) { MicrophoneUplink(config, onAudioDiagnostic) }
+            if (config.audioType == "telephony") {
+                releaseBluetoothScoForCarPlayTelephony()
+                enterCommunicationMode(id)
+                reportCallRoute("microphone-start")
+            }
+            val uplink = microphoneUplinks.computeIfAbsent(id) {
+                MicrophoneUplink(config, onAudioDiagnostic, audioManager)
+            }
             if (!uplink.start()) {
                 microphoneUplinks.remove(id, uplink)
                 restoreAudioMode(id)
