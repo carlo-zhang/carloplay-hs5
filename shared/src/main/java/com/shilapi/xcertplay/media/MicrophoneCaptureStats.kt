@@ -13,8 +13,8 @@ internal class MicrophoneCaptureStats(
     private val report: (String) -> Unit,
     private val nowNs: () -> Long = System::nanoTime,
 ) {
-    private val originalMetadata = metadata(config)
-    private var metadata = originalMetadata
+    private val originalMetadata: String = describeConfig(config)
+    private var metadata: String = originalMetadata
     private var pcmFrames = 0L
     private var silentFrames = 0L
     private var windowStart = nowNs()
@@ -103,7 +103,7 @@ internal class MicrophoneCaptureStats(
     companion object {
         private const val REPORT_INTERVAL_NS = 5_000_000_000L
 
-        private fun metadata(config: MicrophoneConfig): String {
+        private fun describeConfig(config: MicrophoneConfig): String {
             val (type, source) = when (config.audioType) {
                 "telephony" -> "telephony" to "VOICE_COMMUNICATION"
                 "speechrecognition" -> "speechrecognition" to "VOICE_RECOGNITION"
@@ -123,7 +123,7 @@ internal class MicrophoneCaptureStats(
             "code=${code ?: "none"}"
 
         fun reportStartFailure(config: MicrophoneConfig, error: Throwable, report: (String) -> Unit) {
-            runCatching { report(failureMessage(metadata(config), MicrophoneFailureStage.START, error, null)) }
+            runCatching { report(failureMessage(describeConfig(config), MicrophoneFailureStage.START, error, null)) }
         }
     }
 }
