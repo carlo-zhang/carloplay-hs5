@@ -293,13 +293,6 @@ object HongqiHudBridge {
         }.trimEnd()
     }
 
-    /** Firmware values other than the two documented states are treated as unavailable. */
-    internal fun positionLightOn(raw: Int?): Boolean? = when (raw) {
-        0 -> false
-        1 -> true
-        else -> null
-    }
-
     fun onFrame(frame: Iap2Frame) {
         val change = route.accept(frame.messageId, frame.payload)
         if (change == BydHudRouteChange.NONE) return
