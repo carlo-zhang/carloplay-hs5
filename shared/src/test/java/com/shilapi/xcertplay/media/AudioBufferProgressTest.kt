@@ -22,6 +22,15 @@ class AudioBufferProgressTest {
         assertFalse(buffer.shouldRebuffer(false, true, true, true, 0))
     }
 
+    @Test fun transientBackwardsHeadCannotForceSpuriousRebuffer() {
+        val buffer = AudioBufferProgress(4)
+        buffer.written(4000)
+        assertEquals(400, buffer.queuedBytes(900))
+        assertFalse(buffer.shouldRebuffer(true, true, true, true, 0))
+        assertEquals(200, buffer.queuedBytes(950))
+        assertTrue(buffer.shouldRebuffer(true, true, true, true, 1000))
+    }
+
     @Test fun unsignedPlaybackHeadWrapKeepsQueuedAudio() {
         val buffer = AudioBufferProgress(2)
         repeat(8) { buffer.written(1_073_741_824) }

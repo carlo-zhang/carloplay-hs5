@@ -39,6 +39,12 @@ jobs:
           --tests com.shilapi.xcertplay.airplay.CarPlayMediaEngineTest
           --tests com.shilapi.xcertplay.airplay.VideoInCarTest
           --tests com.shilapi.xcertplay.media.AudioTrackAttributesCompatibilityTest
+          --tests com.shilapi.xcertplay.media.LegacyAudioFallbackTest
+          --tests com.shilapi.xcertplay.media.MusicPacketOrderTest
+          --tests com.shilapi.xcertplay.media.MusicBufferPolicyTest
+          --tests com.shilapi.xcertplay.media.MusicPlaybackClockTest
+          --tests com.shilapi.xcertplay.media.MusicFrameTest
+          --tests com.shilapi.xcertplay.media.MediaCodecSupportTest
           --tests com.shilapi.xcertplay.media.MediaAudioBufferTest
           --tests com.shilapi.xcertplay.media.AudioBufferProgressTest
           :common:testDebugUnitTest

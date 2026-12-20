@@ -45,18 +45,37 @@ internal enum class DiagnosticLogFilter {
 internal object AudioReportSummary {
     private val audioTypes = setOf("media", "default", "alert", "compatibility", "telephony", "speechrecognition")
     private val field = Regex("""\b([A-Za-z]+)=([A-Za-z0-9_+().=-]+)""")
+    private val timestamp = Regex("""^\d\d:\d\d:\d\d\.\d{3}(?=\s)""")
+    private val feedbackModes = setOf("head", "waiting", "estimated")
+    private val numericFields = setOf("targetMs", "queuedMs", "reordered", "duplicates", "missing", "late", "resets",
+        "rx", "underruns", "dropped", "maxGapMs", "maxWriteMs", "rebuffers", "writeErrors", "decoderDroppedTotal",
+        "inputDroppedTotal", "retriesTotal", "writtenFrames", "playbackHeadFrames")
 
     fun describe(lines: Sequence<String>): String {
         val latest = linkedMapOf<String, String>()
         var focus = ""
         var ducking = ""
         var decoder = ""
+        var timing = ""
+        var anomaly = ""
+        // A rotated file may begin mid-stream. In that case the first total is a baseline.
+        val totals = mutableMapOf<String, Long>()
         var mode = ""
         var mic = ""
         for (line in lines) {
             if ("Audio:" !in line && "audio stats " !in line && "Microphone: stats " !in line) continue
             val fields = field.findAll(line).associate { it.groupValues[1] to it.groupValues[2].take(36) }
-            fun pick(vararg keys: String) = keys.mapNotNull { key -> fields[key]?.let { "$key=$it" } }.joinToString(" ")
+            val time = timestamp.find(line)?.value.orEmpty()
+            fun pick(vararg keys: String) = keys.mapNotNull { key ->
+                val value = fields[key] ?: return@mapNotNull null
+                if (key in numericFields && value.toLongOrNull() == null) return@mapNotNull null
+                if (key == "feedback" && value !in feedbackModes) return@mapNotNull null
+                "$key=$value"
+            }.joinToString(" ")
+            if ("Audio: music timing " in line) {
+                timing = pick("targetMs", "queuedMs", "reordered", "duplicates", "missing", "late", "resets", "feedback")
+                continue
+            }
             if ("Audio: telephony stage=" in line) mode = pick("stage", "mode", "sco")
             if ("Audio: decoder stats audioType=media " in line) decoder = pick("inputDroppedTotal", "retriesTotal")
             if ("Audio: navigation duck " in line) ducking = pick("musicPercent", "rampMs")
@@ -64,7 +83,28 @@ internal object AudioReportSummary {
             if ("Microphone: stats type=telephony" in line) mic = pick("routedDeviceType", "allSilent", "udpSent")
             val type = fields["audioType"] ?: continue
             if (type !in audioTypes) continue
-            val time = line.substringBefore(' ').takeIf { it.length == 12 && it[2] == ':' }.orEmpty()
+            if (type == "media" && "Audio: starting " in line) {
+                totals["rebuffers"] = 0
+                totals["decoderDroppedTotal"] = 0
+                decoder = ""
+                timing = ""
+            }
+            if (type == "media" && "audio stats " in line) {
+                fun increased(key: String): Boolean {
+                    val current = fields[key]?.toLongOrNull() ?: return false
+                    val previous = totals.put(key, current) ?: return false
+                    return current > previous
+                }
+                // Update both baselines even when the same window has multiple symptoms.
+                val rebuffered = increased("rebuffers")
+                val decoderDropped = increased("decoderDroppedTotal")
+                fun count(key: String) = fields[key]?.toLongOrNull() ?: 0L
+                if (rebuffered || decoderDropped || count("underruns") > 0 || count("dropped") > 0 ||
+                    count("writeErrors") > 0 || count("maxGapMs") >= 250) {
+                    anomaly = "$time " + pick("maxGapMs", "underruns", "rebuffers", "dropped",
+                        "writeErrors", "maxWriteMs", "decoderDroppedTotal")
+                }
+            }
             when {
                 "Audio: setup " in line || "Audio: starting " in line -> latest[type] = "$time setup " + pick("codec", "rate")
                 "Audio: ready " in line -> latest[type] = "$time ready " + pick("codec", "route", "startMs")
@@ -78,6 +118,8 @@ internal object AudioReportSummary {
             }
         }
         return buildString {
+            if (anomaly.isNotBlank()) appendLine("music anomaly ${anomaly.trim()}")
+            if (timing.isNotEmpty()) appendLine("music timing $timing")
             for (type in listOf("media", "default", "alert", "compatibility", "telephony", "speechrecognition", "error")) {
                 val status = latest[type] ?: if (type == "media" || type == "default") "no entry" else continue
                 appendLine("$type $status")

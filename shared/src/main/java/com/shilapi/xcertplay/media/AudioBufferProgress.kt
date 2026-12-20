@@ -10,8 +10,11 @@ internal class AudioBufferProgress(private val frameBytes: Int) {
 
     fun queuedBytes(rawHead: Int): Long {
         val head = rawHead.toLong() and 0xffff_ffffL
-        playedFrames += (head - lastHead) and 0xffff_ffffL
-        lastHead = head
+        val delta = (head - lastHead) and 0xffff_ffffL
+        if (delta <= writtenBytes / frameBytes - playedFrames) {
+            playedFrames += delta
+            lastHead = head
+        }
         return (writtenBytes - playedFrames * frameBytes).coerceAtLeast(0)
     }
 

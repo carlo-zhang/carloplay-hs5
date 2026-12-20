@@ -851,11 +851,6 @@ class DiPlayActivity : ComponentActivity() {
             resolutionSettingControl(card, R.string.resolution, R.string.custom_resolution_hint,
                 30..100, 100, R.string.custom_resolution_summary, { AirPlayPersistence.loadDisplayScalePercent(this) }, reconnects = true,
                 save = { AirPlayPersistence.saveDisplayScalePercent(this, it) })
-            val bufferPresets = com.shilapi.xcertplay.media.MediaAudioBuffer.presets
-            choice(card, getString(R.string.music_buffer), listOf(getString(R.string.s_300_ms), getString(R.string.s_500_ms), getString(R.string.s_1000_ms_most_stable)),
-                bufferPresets.indexOf(AirPlayPersistence.loadMediaBufferMillis(this)).coerceAtLeast(0)) {
-                AirPlayPersistence.saveMediaBufferMillis(this, bufferPresets[it])
-            }
             val fpsPresets = listOf(30, 50, 60)
             choice(card, getString(R.string.frame_rate), listOf(
                 getString(R.string.s_30_fps_lighter_load),
@@ -879,6 +874,13 @@ class DiPlayActivity : ComponentActivity() {
             }
         }
         section(content, getString(R.string.audio_routing)) { card ->
+            val bufferPresets = com.shilapi.xcertplay.media.MediaAudioBuffer.presets
+            choice(card, getString(R.string.music_buffer), listOf(
+                getString(R.string.music_buffer_auto), getString(R.string.s_300_ms),
+                getString(R.string.s_500_ms), getString(R.string.s_1000_ms_most_stable),
+            ), bufferPresets.indexOf(AirPlayPersistence.loadMediaBufferMillis(this)).coerceAtLeast(0)) {
+                AirPlayPersistence.saveMediaBufferMillis(this, bufferPresets[it])
+            }
             fun applyDucking() {
                 CarPlayBackgroundSession.snapshot()?.sink?.setNavigationMusicPercent(
                     AirPlayPersistence.effectiveNavigationMusicPercent(this))

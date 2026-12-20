@@ -166,7 +166,7 @@ class AndroidMediaSink(
     context: Context? = null,
     private val navigationStreamType: Int = AudioChannelMapper.DEFAULT_NAVIGATION_STREAM_TYPE,
     onScreenStreamActiveChanged: ((Int, Boolean) -> Unit)? = null,
-    private val mediaBufferMillis: Int = MediaAudioBuffer.DEFAULT_MILLIS,
+    private val mediaBufferMillis: Int = MediaAudioBuffer.AUTO,
     onAudioDiagnostic: (String) -> Unit = {},
     /** True while any music ("media") audio stream is running; called from media threads. */
     private val onMediaAudioChanged: (Boolean) -> Unit = {},
@@ -319,7 +319,7 @@ class AndroidMediaSink(
             releaseBluetoothScoForCarPlayTelephony()
             reportCallRoute("playback-start")
         }
-        audioRenderer(id, format).start()
+        audioRenderer(id, format).start(firstSample)
         if (format.audioType == "media") updateMediaAudio(id, true)
         if (format.audioType == "telephony") updateTelephonyAudio(id, true)
         if (format.audioType == "speechrecognition") updateSpeechRecognitionAudio(id, true, false)
@@ -328,6 +328,9 @@ class AndroidMediaSink(
     override fun onAudioRtp(id: AudioStreamId, format: AudioFormat, rtp: ByteArray, sample: Int) {
         audioRenderer(id, format).submit(rtp, sample)
     }
+
+    override fun musicSampleTime(id: AudioStreamId, firstSample: Int): Long? =
+        audioRenderers[id]?.musicSampleTime(firstSample)
 
     override fun onAudioStopped(id: AudioStreamId) {
         audioRenderers.remove(id)?.close()
@@ -963,7 +966,18 @@ private class AudioRenderer(
     private val mediaBufferMillis: Int,
     private val report: (String) -> Unit,
 ) : Closeable {
-    private data class AudioPacket(val rtp: ByteArray, val sample: Int)
+    private data class AudioPacket(val rtp: ByteArray, val sample: Int, val arrivalNs: Long)
+    private val music = format.audioType == "media"
+    private val order = if (music) MusicPacketOrder(::handle) else null
+    private val policy = if (music && mediaBufferMillis == MediaAudioBuffer.AUTO) MusicBufferPolicy() else null
+    @Volatile private var clock: MusicPlaybackClock? = null
+    private var capacityFrames = 0
+    private var effectiveFrames = 0
+    private var lastPacketNs = 0L
+    private var recovering = false
+
+    fun musicSampleTime(firstSample: Int): Long? =
+        clock?.takeIf { running && it.firstSample == firstSample }?.sampleTime
 
     private var trackAttributes: AudioAttributes? = null
     private var mappedChannel: AudioChannel? = null
@@ -1015,20 +1029,21 @@ private class AudioRenderer(
     private var decoderOutputReports = 0
     private val thread = Thread(::run, "carplay-audio").apply { isDaemon = true }
 
-    fun start() {
+    fun start(firstSample: Int) {
         if (started) return
+        if (music) clock = MusicPlaybackClock(firstSample)
         started = true
         thread.start()
     }
 
     fun submit(rtp: ByteArray, sample: Int) {
+        val now = System.nanoTime()
         if (started) {
             packetsReceived.incrementAndGet()
-            val now = System.nanoTime()
             val previous = lastArrivalNs.getAndSet(now)
             if (previous != 0L) maxArrivalGapMs.accumulateAndGet((now - previous) / 1_000_000L, ::maxOf)
         }
-        if (!started || !queue.offer(AudioPacket(rtp, sample))) {
+        if (!started || !queue.offer(AudioPacket(rtp, sample, now))) {
             if (started) packetsDropped.incrementAndGet()
             if (started && !droppedPacketsLogged) {
                 droppedPacketsLogged = true
@@ -1062,7 +1077,20 @@ private class AudioRenderer(
             requestAudioFocus()
             while (running) {
                 diagnosticStage = "packet"
-                queue.poll(AUDIO_POLL_MILLIS, TimeUnit.MILLISECONDS)?.let(::handle)
+                val packet = queue.poll(AUDIO_POLL_MILLIS, TimeUnit.MILLISECONDS)
+                if (packet == null) {
+                    order?.tick(System.nanoTime())
+                } else if (order != null) {
+                    if (recovering) {
+                        policy?.resume((packet.arrivalNs - lastPacketNs).coerceAtLeast(0) / 1_000_000L)
+                        track?.let(::applyMusicTarget)
+                        recovering = false
+                    }
+                    lastPacketNs = packet.arrivalNs
+                    order.offer(packet.rtp, packet.sample, packet.arrivalNs)
+                } else {
+                    handle(packet.rtp, packet.sample)
+                }
                 // Output becomes ready asynchronously, including after the last packet of a burst.
                 // Waiting for the next UDP packet can strand decoded sound for hundreds of ms.
                 diagnosticStage = "decoder-output"
@@ -1151,42 +1179,58 @@ private class AudioRenderer(
         val streamOverride = channelOverride(selection.channel)
         var attributes = audioAttributesFor(selection, streamOverride)
         trackAttributes = attributes
+        val bufferMs = if (!music && mediaBufferMillis == MediaAudioBuffer.AUTO) {
+            MediaAudioBuffer.DEFAULT_MILLIS
+        } else mediaBufferMillis
         val plan = MediaAudioBuffer.plan(selection.channel == AudioChannel.MEDIA,
-            format.sampleRate, format.channels, minBuffer, mediaBufferMillis)
+            format.sampleRate, format.channels, minBuffer, bufferMs)
         bytesPerSecond = format.sampleRate * frameBytes
-        val built: AudioTrack
-        var routeLabel: String
-        diagnosticStage = "track-build"
-        if (streamOverride == 0) {
-            attributes = audioAttributesFor(selection)
-            routeLabel = "usage"
-            built = AudioTrack.Builder()
+        // Try the old capacity on the same route before falling back to a different route.
+        fun sizedTrack(create: (Int) -> AudioTrack): AudioTrack {
+            if (policy == null) return create(plan.trackBufferBytes)
+            val smaller = MediaAudioBuffer.plan(true, format.sampleRate, format.channels, minBuffer,
+                MediaAudioBuffer.DEFAULT_MILLIS).trackBufferBytes
+            if (smaller >= plan.trackBufferBytes) return create(plan.trackBufferBytes)
+            return LegacyAudioFallback.build(
+                createLegacy = { create(plan.trackBufferBytes) },
+                isInitialized = { it.state == AudioTrack.STATE_INITIALIZED },
+                release = { it.release() },
+                createFallback = {
+                    report("Audio: music capacity fallback bytes=$smaller")
+                    create(smaller)
+                },
+            )
+        }
+        fun usageTrack() = sizedTrack { bytes ->
+            AudioTrack.Builder()
                 .setAudioAttributes(attributes)
                 .setAudioFormat(pcmFormat(encoding, channelMask))
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(plan.trackBufferBytes)
+                .setBufferSizeInBytes(bytes)
                 .build()
+        }
+        diagnosticStage = "track-build"
+        var routeLabel = "usage"
+        val built = if (streamOverride == 0) {
+            attributes = audioAttributesFor(selection)
+            usageTrack()
         } else {
-            val streamType = streamOverride
-            routeLabel = "streamType=$streamType"
-            built = LegacyAudioFallback.build(
+            routeLabel = "streamType=$streamOverride"
+            LegacyAudioFallback.build(
                 createLegacy = {
-                    AudioTrack(streamType, format.sampleRate, channelMask, encoding,
-                        plan.trackBufferBytes, AudioTrack.MODE_STREAM)
+                    sizedTrack { bytes ->
+                        AudioTrack(streamOverride, format.sampleRate, channelMask, encoding,
+                            bytes, AudioTrack.MODE_STREAM)
+                    }
                 },
                 isInitialized = { it.state == AudioTrack.STATE_INITIALIZED },
                 release = { it.release() },
                 createFallback = {
                     diagnosticStage = "track-fallback-build"
-                    routeLabel = "streamType=$streamType(fallback=usage)"
-                    Log.w(TAG, "streamType=$streamType rejected by this ROM; falling back to usage-based track")
+                    routeLabel = "streamType=$streamOverride(fallback=usage)"
+                    Log.w(TAG, "streamType=$streamOverride rejected by this ROM; falling back to usage-based track")
                     attributes = audioAttributesFor(selection)
-                    AudioTrack.Builder()
-                        .setAudioAttributes(attributes)
-                        .setAudioFormat(pcmFormat(encoding, channelMask))
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .setBufferSizeInBytes(plan.trackBufferBytes)
-                        .build()
+                    usageTrack()
                 },
             )
         }
@@ -1194,9 +1238,12 @@ private class AudioRenderer(
         diagnosticStage = "track-attributes"
         trackAttributes = audioTrackAttributesForFocus(built, attributes)
         diagnosticStage = "track-capacity"
-        val capacityBytes = built.bufferSizeInFrames * frameBytes
+        capacityFrames = built.bufferSizeInFrames
+        effectiveFrames = capacityFrames
         startThresholdBytes = MediaAudioBuffer.playbackStartBytes(selection.channel, bytesPerSecond,
-            plan.startBytes, capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)
+            plan.startBytes, capacityFrames * frameBytes, PREBUFFER_WRITE_CHUNK_BYTES)
+        applyMusicTarget(built)
+        val capacityBytes = effectiveFrames * frameBytes
         tailWaitNs = MediaAudioBuffer.tailWaitNs(selection.channel)
         val trackMetadata = runCatching {
             "api=${Build.VERSION.SDK_INT} trackState=${built.state} trackRate=${built.sampleRate} " +
@@ -1359,26 +1406,25 @@ private class AudioRenderer(
             .putLong(OPUS_SEEK_PRE_ROLL_NANOS)
             .array()
 
-    private fun handle(packet: AudioPacket) {
-        val rtp = packet.rtp
-        val timestampUs = sampleTimestampUs(packet.sample)
+    private fun handle(rtp: ByteArray, sample: Int) {
+        if (!running || rtp.size <= 12) return
+        val timestampUs = sampleTimestampUs(sample)
         when (format.codec) {
-            AudioCodecKind.LPCM -> writePcm(byteSwapS16(rtp.copyOfRange(12, rtp.size)))
-            AudioCodecKind.AAC_LC -> {
-                val accessUnit = rtp.copyOfRange(12, rtp.size)
-                if (accessUnit.isNotEmpty()) {
-                    if (!firstAacPayloadLogged) {
-                        firstAacPayloadLogged = true
-                        Log.i(
-                            TAG,
-                            "audio AAC access unit bytes=${accessUnit.size}",
-                        )
-                    }
-                    feedCodec(
-                        MediaCodecSupport.adtsFrame(accessUnit, format.sampleRate, format.channels),
-                        timestampUs,
-                    )
+            AudioCodecKind.LPCM -> {
+                val size = rtp.size - 12
+                if (pcm.size < size) pcm = ByteArray(size)
+                for (i in 0 until size - 1 step 2) {
+                    pcm[i] = rtp[13 + i]
+                    pcm[i + 1] = rtp[12 + i]
                 }
+                writePcm(pcm, size - size % frameBytes, sample)
+            }
+            AudioCodecKind.AAC_LC -> {
+                if (!firstAacPayloadLogged) {
+                    firstAacPayloadLogged = true
+                    Log.i(TAG, "audio AAC access unit bytes=${rtp.size - 12}")
+                }
+                feedCodec(rtp, timestampUs)
             }
             AudioCodecKind.OPUS -> {
                 val accessUnit = rtp.copyOfRange(12, rtp.size)
@@ -1423,11 +1469,17 @@ private class AudioRenderer(
             }
             return
         }
-        val input = codec.getInputBuffer(index) ?: return
-        input.clear()
-        if (payload.size <= input.remaining()) {
-            input.put(payload)
-            codec.queueInputBuffer(index, 0, payload.size, presentationTimeUs, 0)
+        val input = codec.getInputBuffer(index)
+        input?.clear()
+        val length = when {
+            input == null -> 0
+            format.codec == AudioCodecKind.AAC_LC ->
+                MediaCodecSupport.writeMusicAac(input, payload, format.sampleRate, format.channels)
+            payload.size > input.remaining() -> 0
+            else -> input.put(payload).position()
+        }
+        if (length > 0) {
+            codec.queueInputBuffer(index, 0, length, presentationTimeUs, 0)
             inputQueued++
             if (!firstInputQueuedLogged) {
                 firstInputQueuedLogged = true
@@ -1490,7 +1542,10 @@ private class AudioRenderer(
                     } finally {
                         codec.releaseOutputBuffer(index, false)
                     }
-                    if (output != null) writePcm(pcm, 0, size)
+                    if (output != null) {
+                        val sample = ((info.presentationTimeUs * format.sampleRate + 500_000L) / 1_000_000L).toInt()
+                        writePcm(pcm, size, clock?.decodedSample(sample) ?: sample)
+                    }
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                 }
                 else -> return
@@ -1498,8 +1553,9 @@ private class AudioRenderer(
         }
     }
 
-    private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size) {
+    private fun writePcm(data: ByteArray, length: Int, sample: Int) {
         val track = track ?: return
+        if (length <= 0) return
         diagnosticStage = "track-write"
         if (!firstPcmLogged && length > 0) {
             firstPcmLogged = true
@@ -1509,7 +1565,7 @@ private class AudioRenderer(
             )
         }
         if (!fadeApplied) {
-            applyFadeIn(data, offset, length)
+            applyFadeIn(data, 0, length)
             fadeApplied = true
         }
         var written = 0
@@ -1524,7 +1580,7 @@ private class AudioRenderer(
             // A paused vendor track can fill before its advertised capacity. Start it
             // on backpressure and retry the same bytes instead of waiting forever.
             val prefill = !playbackStarted && (mappedChannel == AudioChannel.MEDIA || mappedChannel == AudioChannel.NAVIGATION)
-            val count = track.write(data, offset + written, writeLength,
+            val count = track.write(data, written, writeLength,
                 if (prefill) AudioTrack.WRITE_NON_BLOCKING else AudioTrack.WRITE_BLOCKING)
             if (prefill && count == 0 && running) {
                 startPlayback(track)
@@ -1543,9 +1599,10 @@ private class AudioRenderer(
             }
             if (count < writeLength) partialWritesThisWindow++
             val guidance = mappedChannel == AudioChannel.NAVIGATION &&
-                NavigationDucking.audible(data, offset + written, count)
-            written += count
+                NavigationDucking.audible(data, written, count)
             val framesWritten = count / frameBytes
+            clock?.written(sample + written / frameBytes, framesWritten)
+            written += count
             totalWrittenFrames += framesWritten
             writtenFramesThisWindow += framesWritten
             bufferProgress.written(count)
@@ -1564,6 +1621,19 @@ private class AudioRenderer(
         }
     }
 
+    private fun applyMusicTarget(track: AudioTrack) {
+        val adaptive = policy ?: return
+        if (capacityFrames <= 0 || bytesPerSecond <= 0) return
+        val frames = adaptive.requestedFrames(format.sampleRate, capacityFrames)
+        if (frames != effectiveFrames) {
+            val applied = runCatching { track.setBufferSizeInFrames(frames) }.getOrDefault(-1)
+            if (applied > 0) effectiveFrames = applied
+            else report("Audio: music resize unavailable frames=$frames result=$applied")
+        }
+        startThresholdBytes = MediaAudioBuffer.startBytesFor(bytesPerSecond * adaptive.targetMs / 1000,
+            effectiveFrames * frameBytes, PREBUFFER_WRITE_CHUNK_BYTES)
+    }
+
     private fun startPlayback(track: AudioTrack) {
         diagnosticStage = "track-play"
         underrunsAtPlaybackStart = track.underrunCount
@@ -1577,10 +1647,24 @@ private class AudioRenderer(
     private fun maintainPlaybackBuffer() {
         val track = track ?: return
         if (mappedChannel == AudioChannel.MEDIA && playbackStarted) audioFocusCoordinator.updateVolume(track)
-        if (bufferProgress.shouldRebuffer(mappedChannel == AudioChannel.MEDIA, playbackStarted,
-                track.underrunCount > underrunsAtPlaybackStart, queue.isEmpty(), track.playbackHeadPosition)) {
-            // The hardware buffer has actually drained. Pause without flushing or discarding PCM,
-            // then reuse the saved music buffer without increasing latency after calls.
+        val drained = queue.isEmpty() && (order?.pending ?: 0) == 0
+        val head = runCatching { track.playbackHeadPosition }.getOrNull()
+        if (head == null) {
+            clock = null
+        } else {
+            clock?.let { progress ->
+                progress.advance(head)
+                // More than two seconds of outstanding writes cannot fit in our music track.
+                if (progress.queuedMs(format.sampleRate) > 2000L) {
+                    clock = null
+                    report("Audio: music playback head stalled, using estimated feedback")
+                }
+            }
+        }
+        if (head != null && bufferProgress.shouldRebuffer(mappedChannel == AudioChannel.MEDIA, playbackStarted,
+                track.underrunCount > underrunsAtPlaybackStart, drained, head)) {
+            // Only pause on an empty hardware and input queue. Keep any decoded tail.
+            recovering = policy != null
             track.pause()
             playbackStarted = false
             prebufferBytes = 0
@@ -1588,7 +1672,7 @@ private class AudioRenderer(
             report("Audio: music rebuffer count=$rebufferCount targetMs=${startThresholdBytes * 1000L / bytesPerSecond}")
         }
         // A short final burst may never reach the start threshold. Play it after a bounded wait.
-        if (!playbackStarted && prebufferBytes > 0 && queue.isEmpty() &&
+        if (!playbackStarted && prebufferBytes > 0 && drained &&
             System.nanoTime() - lastPcmWriteNs >= tailWaitNs) {
             startPlayback(track)
         }
@@ -1602,7 +1686,14 @@ private class AudioRenderer(
         val underruns = track?.underrunCount ?: 0
         val lastRx = lastArrivalNs.get()
         val currentTrack = track
-        val playbackHeadFrames = currentTrack?.playbackHeadPosition
+        val received = packetsReceived.getAndSet(0)
+        val maxGap = maxArrivalGapMs.getAndSet(0)
+        if (policy != null && currentTrack != null && !force && playbackStarted) {
+            val previousTarget = policy.targetMs
+            policy.observe(received, maxGap)
+            if (previousTarget != policy.targetMs) applyMusicTarget(currentTrack)
+        }
+        val playbackHeadFrames = runCatching { currentTrack?.playbackHeadPosition }.getOrNull()
             ?.toLong()?.and(0xffff_ffffL)
         val playbackAdvanceFrames = playbackHeadFrames?.let { current ->
             val previous = lastPlaybackHeadFrames
@@ -1616,9 +1707,9 @@ private class AudioRenderer(
             "trackState=${currentTrack?.state ?: -1} playState=${currentTrack?.playState ?: -1} " +
             "sampleRate=${currentTrack?.sampleRate ?: format.sampleRate} " +
             "trackBufferFrames=${currentTrack?.bufferSizeInFrames ?: -1} " +
-            "rx=${packetsReceived.getAndSet(0)} " +
+            "rx=$received " +
             "dropped=${packetsDropped.getAndSet(0)} underruns=+${underruns - statsLastUnderruns} queue=${queue.size} " +
-            "playing=$playbackStarted rebuffers=$rebufferCount maxGapMs=${maxArrivalGapMs.getAndSet(0)} " +
+            "playing=$playbackStarted rebuffers=$rebufferCount maxGapMs=$maxGap " +
             "sinceRxMs=${if (lastRx == 0L) -1 else (now - lastRx) / 1_000_000L} maxWriteMs=$maxWriteMs " +
             "writtenFrames=$writtenFramesThisWindow totalWrittenFrames=$totalWrittenFrames " +
             "playbackHeadFrames=${playbackHeadFrames ?: -1} playbackAdvanceFrames=${playbackAdvanceFrames ?: -1} " +
@@ -1628,6 +1719,13 @@ private class AudioRenderer(
             "decoderDroppedTotal=$inputDropped outputBuffersTotal=$outputBuffers ended=$force"
         Log.i(STATS_TAG, line)
         report(line)
+        if (order != null && bytesPerSecond > 0) {
+            val progress = clock
+            report("Audio: music timing targetMs=${startThresholdBytes * 1000L / bytesPerSecond} " +
+                "queuedMs=${progress?.queuedMs(format.sampleRate) ?: 0} reordered=${order.reordered} " +
+                "duplicates=${order.duplicates} missing=${order.missing} late=${order.late} " +
+                "resets=${order.resets} feedback=${progress?.mode ?: "estimated"}")
+        }
         if (format.codec != AudioCodecKind.LPCM) {
             // Keep this separate: the exported diagnostic recorder caps each line at 700 characters.
             val decoderLine = "Audio: decoder stats audioType=${format.audioType} codec=${format.codec} " +
@@ -1665,17 +1763,9 @@ private class AudioRenderer(
         }
     }
 
-    private fun byteSwapS16(source: ByteArray): ByteArray {
-        for (index in 0 until source.size - 1 step 2) {
-            val tmp = source[index]
-            source[index] = source[index + 1]
-            source[index + 1] = tmp
-        }
-        return source
-    }
-
     @Synchronized
     private fun release() {
+        clock = null
         abandonAudioFocus()
         val codec = codec
         this.codec = null

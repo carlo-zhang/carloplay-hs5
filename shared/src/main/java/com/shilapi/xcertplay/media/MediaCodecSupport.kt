@@ -2,6 +2,7 @@ package com.shilapi.xcertplay.media
 
 import com.shilapi.xcertplay.airplay.VideoCodec
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 
 /**
  * Pure byte helpers that convert the CarPlay screen/audio payloads into the
@@ -117,18 +118,32 @@ object MediaCodecSupport {
 
     /** Wraps one raw AAC-LC access unit in an MPEG-4 ADTS frame. */
     fun adtsFrame(accessUnit: ByteArray, sampleRate: Int, channels: Int): ByteArray {
+        val frame = ByteBuffer.allocate(ADTS_HEADER_BYTES + accessUnit.size)
+        frame.putAdtsHeader(frame.capacity(), sampleRate, channels)
+        frame.put(accessUnit)
+        return frame.array()
+    }
+
+    /** Write a CarPlay music packet directly into a decoder slot. A zero result leaves the slot untouched. */
+    internal fun writeMusicAac(input: ByteBuffer, rtp: ByteArray, sampleRate: Int, channels: Int): Int {
+        val size = rtp.size - RTP_HEADER_BYTES
+        val length = ADTS_HEADER_BYTES + size
+        if (size <= 0 || length > 0x1fff || length > input.remaining() || input.isReadOnly) return 0
+        input.putAdtsHeader(length, sampleRate, channels)
+        input.put(rtp, RTP_HEADER_BYTES, size)
+        return length
+    }
+
+    private fun ByteBuffer.putAdtsHeader(frameLength: Int, sampleRate: Int, channels: Int) {
         val frequencyIndex = aacFrequencyIndex(sampleRate)
         val channelConfig = channels.coerceIn(1, 7)
-        val frameLength = accessUnit.size + 7
-        val header = ByteArray(7)
-        header[0] = 0xff.toByte()
-        header[1] = 0xf1.toByte()
-        header[2] = ((1 shl 6) or (frequencyIndex shl 2) or (channelConfig ushr 2)).toByte()
-        header[3] = (((channelConfig and 0x3) shl 6) or (frameLength ushr 11)).toByte()
-        header[4] = ((frameLength ushr 3) and 0xff).toByte()
-        header[5] = (((frameLength and 0x7) shl 5) or 0x1f).toByte()
-        header[6] = 0xfc.toByte()
-        return header + accessUnit
+        put(0xff.toByte())
+        put(0xf1.toByte())
+        put(((1 shl 6) or (frequencyIndex shl 2) or (channelConfig ushr 2)).toByte())
+        put((((channelConfig and 0x3) shl 6) or (frameLength ushr 11)).toByte())
+        put(((frameLength ushr 3) and 0xff).toByte())
+        put((((frameLength and 0x7) shl 5) or 0x1f).toByte())
+        put(0xfc.toByte())
     }
 
     /** Extracts one RFC 3640 AAC access unit from an RTP payload. */
@@ -190,4 +205,6 @@ object MediaCodecSupport {
 
     private const val HEVC_FIXED_RECORD_SIZE = 23
     private const val HEVC_ARRAY_COUNT_OFFSET = 22
+    private const val RTP_HEADER_BYTES = 12
+    private const val ADTS_HEADER_BYTES = 7
 }

@@ -7,7 +7,8 @@ package com.shilapi.xcertplay.media
  */
 object MediaAudioBuffer {
     const val DEFAULT_MILLIS = 500
-    val presets = listOf(300, DEFAULT_MILLIS, 1000)
+    const val AUTO = 0
+    val presets = listOf(AUTO, 300, DEFAULT_MILLIS, 1000)
 
     private const val HEADROOM_MILLIS = 200 // room above the start level so bursts after a gap fit
     private const val MIN_TRACK_BUFFER_BYTES = 16 * 1024
@@ -37,8 +38,10 @@ object MediaAudioBuffer {
         )
         if (!isMedia) return lowLatency
         val bytesPerSecond = sampleRate.toLong() * channels.coerceIn(1, 2) * 2
-        val start = (bytesPerSecond * sanitize(mediaMillis) / 1000).toInt()
-        val capacity = (bytesPerSecond * (sanitize(mediaMillis) + HEADROOM_MILLIS) / 1000).toInt()
+        val initial = if (mediaMillis == AUTO) DEFAULT_MILLIS else sanitize(mediaMillis)
+        val maximum = if (mediaMillis == AUTO) MusicBufferPolicy.MAX_MS else initial
+        val start = (bytesPerSecond * initial / 1000).toInt()
+        val capacity = (bytesPerSecond * (maximum + HEADROOM_MILLIS) / 1000).toInt()
         return Plan(
             trackBufferBytes = maxOf(capacity, lowLatency.trackBufferBytes),
             startBytes = maxOf(start, lowLatency.startBytes),

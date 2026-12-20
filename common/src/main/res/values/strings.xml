@@ -249,6 +249,7 @@
     <string name="mfi_authentication_ready">MFi authentication ready</string>
     <string name="mfi_certificate_signing_target">MFI certificate &amp; signing target</string>
     <string name="model">Model</string>
+    <string name="music_buffer_auto">Auto (300–1000 ms)</string>
     <string name="music_buffer">Music buffer</string>
     <string name="resolution_native">Native</string>
     <string name="navigation_on_hud_and_instrument_cluster">Navigation on HUD and dashboard</string>
@@ -323,7 +324,7 @@
     <string name="s_50_fps_balanced">50 fps · balanced for HS5</string>
     <string name="s_3_connect">3 · Connect</string>
     <string name="s_3_tap_check_and_enable_below_this_enables_the_cluster_ma">3. Tap Check and enable below. This enables the cluster map and automatic theme following. An active CarPlay session reconnects once. You can then disconnect the computer.</string>
-    <string name="s_500_ms">500 ms · default</string>
+    <string name="s_500_ms">500 ms</string>
     <string name="s_5_ghz">5 GHz</string>
     <string name="s_60_fps_smoother_motion">60 fps · smoother motion</string>
     <string name="s_60_lightest_load" formatted="false">60% · lightest load</string>

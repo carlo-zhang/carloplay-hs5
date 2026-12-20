@@ -4,6 +4,64 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticLogFilterTest {
+    @Test fun latestMusicProblemSurvivesNormalWindowsAndOtherAudioStreams() {
+        val summary = AudioReportSummary.describe(sequenceOf(
+            "12:00:00.000  audio stats audioType=media maxGapMs=999",
+            "12:00:05.000  audio stats audioType=media maxGapMs=48 underruns=+1 rebuffers=2 dropped=0 " +
+                "writeErrors=0 maxWriteMs=26 decoderDroppedTotal=1 payload=private",
+            "12:00:10.000  audio stats audioType=media maxGapMs=32 underruns=+0 rebuffers=2 decoderDroppedTotal=1",
+            "12:00:15.000  audio stats audioType=telephony underruns=+1",
+        ))
+        assertEquals("music anomaly 12:00:05.000 maxGapMs=48 underruns=+1 rebuffers=2 dropped=0 " +
+            "writeErrors=0 maxWriteMs=26 decoderDroppedTotal=1", summary.lineSequence().first())
+        assertTrue(summary.contains("media 12:00:10.000"))
+        assertFalse(summary.contains("maxGapMs=999"))
+        assertFalse(summary.contains("private"))
+    }
+
+    @Test fun cumulativeProblemsOnlyCountWhenTheyIncrease() {
+        for (counter in listOf("rebuffers", "decoderDroppedTotal")) {
+            val normal = sequenceOf("audio stats audioType=media $counter=3", "audio stats audioType=media $counter=3")
+            assertFalse(AudioReportSummary.describe(normal).contains("music anomaly"))
+            val summary = AudioReportSummary.describe(sequenceOf(
+                "12:01:00.000 audio stats audioType=media $counter=3",
+                "12:01:05.000 audio stats audioType=media $counter=4",
+                "12:01:10.000 audio stats audioType=media $counter=4",
+            ))
+            assertTrue(summary.contains("music anomaly 12:01:05.000 $counter=4"))
+            assertTrue(AudioReportSummary.describe(sequenceOf(
+                "Audio: starting api=28 audioType=media", "audio stats audioType=media $counter=1",
+            )).contains("music anomaly $counter=1"))
+        }
+    }
+
+    @Test fun musicGapDropsAndWriteErrorsAreCapturedIndependently() {
+        for (signal in listOf("maxGapMs=250", "dropped=2", "writeErrors=1")) {
+            val summary = AudioReportSummary.describe(sequenceOf(
+                "audio stats audioType=media $signal",
+                "audio stats audioType=media maxGapMs=249 dropped=0 writeErrors=0",
+            ))
+            assertTrue(summary.contains("music anomaly $signal"))
+        }
+    }
+
+    @Test fun timingShowsOnlyLatestWhitelistedCountersAndFeedback() {
+        val summary = AudioReportSummary.describe(sequenceOf(
+            "Audio: music timing targetMs=300 queuedMs=64 feedback=estimated",
+            "Audio: music timing targetMs=500 queuedMs=90 reordered=12 duplicates=2 missing=1 " +
+                "late=0 resets=0 feedback=head peer=private",
+        ))
+        assertEquals("music timing targetMs=500 queuedMs=90 reordered=12 duplicates=2 missing=1 " +
+            "late=0 resets=0 feedback=head", summary.lineSequence().first())
+        assertFalse(summary.contains("targetMs=300"))
+        assertFalse(summary.contains("private"))
+        val invalid = AudioReportSummary.describe(sequenceOf(
+            "Audio: music timing targetMs=private feedback=private",
+            "audio stats audioType=media underruns=+1 maxGapMs=private",
+        ))
+        assertFalse(invalid.contains("private"))
+    }
+
     @Test fun firstScreenKeepsLatestPlaybackOfEachTypeAndNoPayloads() {
         val summary = AudioReportSummary.describe(sequenceOf(
             "19:00:00.000  audio stats audioType=media rx=2",

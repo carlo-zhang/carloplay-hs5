@@ -85,6 +85,40 @@ class CarPlayAudioStreamIsolationTest {
         }
     }
 
+    @Test fun measuredFeedbackOnlyAppliesToMusicAndFallsBackWhenUnavailable() {
+        val session = session()
+        var reading: Long? = 0xffff_ffffL
+        val requested = mutableListOf<AudioStreamId>()
+        val engine = CarPlayMediaEngine(object : MediaSink {
+            override fun musicSampleTime(id: AudioStreamId, firstSample: Int): Long? {
+                assertEquals(123, firstSample)
+                requested.add(id)
+                return reading
+            }
+        })
+        try {
+            for (name in listOf("media", "default", "telephony", "speechrecognition")) {
+                assertNotNull(engine.onAudio(session, 100, setup(name) + ("audioLatencyMs" to 10000L)))
+            }
+            // Simulate concurrent streams after their first packet, still within the initial latency.
+            val meta = CarPlayMediaEngine::class.java.getDeclaredField("audioMeta")
+                .apply { isAccessible = true }.get(engine) as Map<*, *>
+            for (item in meta.values.filterNotNull()) {
+                item.javaClass.getDeclaredField("firstSample").apply { isAccessible = true }.set(item, 123)
+                item.javaClass.getDeclaredField("originNs").apply { isAccessible = true }.set(item, System.nanoTime())
+            }
+            fun samples() = (engine.onFeedback(session)!!["streams"] as List<*>)
+                .map { (it as Map<*, *>)["sampleTime"] as Long }.sorted()
+            assertEquals(listOf(123L, 123L, 123L, 0xffff_ffffL), samples())
+            assertEquals(listOf(AudioStreamId(100, "media")), requested)
+            reading = null
+            assertEquals(List(4) { 123L }, samples())
+        } finally {
+            engine.onSessionClosed(session)
+            session.close()
+        }
+    }
+
     @Test fun sessionCloseReleasesOnlyItsOwnAudio() {
         val first = session()
         val other = session()

@@ -24,6 +24,8 @@ interface MediaSink {
     fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {}
     fun onAudioRtp(id: AudioStreamId, format: AudioFormat, rtp: ByteArray, sample: Int) {}
     fun onAudioStopped(id: AudioStreamId) {}
+    /** Current RTP sample at the music output head, or null if the renderer cannot report it. */
+    fun musicSampleTime(id: AudioStreamId, firstSample: Int): Long? = null
     fun onMicrophoneStarted(id: AudioStreamId, config: MicrophoneConfig) {}
     fun onMicrophoneStopped(id: AudioStreamId) {}
     fun onIapMessage(bytes: ByteArray) {}
@@ -318,7 +320,10 @@ class CarPlayMediaEngine(
                     (nowNs - originNs) / 1e9 - meta.playoutLatencyMs / 1000.0,
                 )
                 val firstUnsigned = firstSample.toLong() and 0xffff_ffffL
-                val sampleTime = (firstUnsigned + Math.round(elapsedSec * meta.format.sampleRate)) and
+                val measured = if (meta.format.audioType == "media") {
+                    sink.musicSampleTime(AudioStreamId(meta.type, meta.format.audioType), firstSample)
+                } else null
+                val sampleTime = (measured ?: (firstUnsigned + Math.round(elapsedSec * meta.format.sampleRate))) and
                     0xffff_ffffL
                 entry["streamConnectionID"] = unsignedPlistInteger(meta.connectionId ?: 0L)
                 entry["timestamp"] = session.syncedNtp()

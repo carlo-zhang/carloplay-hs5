@@ -41,7 +41,11 @@ class AudioChannelPersistenceTest {
 
     @Test fun gainAndBufferPresetsSurviveAnUpgrade() {
         assertEquals(6, AirPlayPersistence.callGainDb(context))
-        assertEquals(500, AirPlayPersistence.loadMediaBufferMillis(context))
+        assertEquals(com.shilapi.xcertplay.media.MediaAudioBuffer.AUTO, AirPlayPersistence.loadMediaBufferMillis(context))
+        for (preset in listOf(300, 500, 1000, 0)) {
+            AirPlayPersistence.saveMediaBufferMillis(context, preset)
+            assertEquals(preset, AirPlayPersistence.loadMediaBufferMillis(context))
+        }
         AirPlayPersistence.saveMediaBufferMillis(context, 300)
         for (gain in listOf(0, 3, 6, 9)) {
             AirPlayPersistence.saveCallGainDb(context, gain)
