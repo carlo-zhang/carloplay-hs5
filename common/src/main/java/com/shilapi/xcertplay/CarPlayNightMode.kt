@@ -2,7 +2,9 @@ package com.shilapi.xcertplay
 
 /** Stable preference values; never persist enum ordinals. */
 enum class CarPlayNightMode(val key: String) {
+    // The existing HS5 default already preferred position lights to Android's uiMode.
     SYSTEM("system"),
+    ANDROID("android"),
     AMBIENT("ambient"),
     DAY("day"),
     NIGHT("night");
@@ -34,6 +36,11 @@ internal class CarPlayNightModeController(
         private set
     private var mode = CarPlayNightMode.SYSTEM
     private var systemNight = initialNight
+    private var positionLights: Boolean? = null
+    private val forgetPositionLights = Runnable {
+        positionLights = null
+        if (mode == CarPlayNightMode.SYSTEM) applyNight(systemNight)
+    }
     private var threshold = AmbientLightThreshold()
     private var delaySeconds = 2
     private var resumed = false
@@ -54,6 +61,7 @@ internal class CarPlayNightModeController(
         delaySeconds: Int = 2,
     ) {
         stopListening()
+        if (mode != CarPlayNightMode.SYSTEM) stopExteriorLights()
         this.mode = mode
         this.systemNight = systemNight
         this.threshold = threshold
@@ -76,12 +84,32 @@ internal class CarPlayNightModeController(
         systemNight = night
         val ambientFallback = mode == CarPlayNightMode.AMBIENT &&
             (!light.available || (resumed && !listening))
-        if (mode == CarPlayNightMode.SYSTEM || ambientFallback) applyNight(night)
+        if (mode == CarPlayNightMode.SYSTEM) applyNight(positionLights ?: night)
+        else if (mode == CarPlayNightMode.ANDROID || ambientFallback) applyNight(night)
+    }
+
+    /** HS5 reports position lights. An unavailable signal must not be interpreted as lights off.
+     * Keep a recent reading across a transient binder failure, then fall back even if a read hangs.
+     */
+    fun exteriorLightsChanged(on: Boolean?): Boolean {
+        if (mode != CarPlayNightMode.SYSTEM || on == null) return false
+        val changed = positionLights != on
+        positionLights = on
+        scheduler.remove(forgetPositionLights)
+        scheduler.postDelayed(forgetPositionLights, 5_000L)
+        applyNight(on)
+        return changed
+    }
+
+    fun stopExteriorLights() {
+        scheduler.remove(forgetPositionLights)
+        positionLights = null
     }
 
     private fun applyMode() {
         when (mode) {
-            CarPlayNightMode.SYSTEM -> applyNight(systemNight)
+            CarPlayNightMode.SYSTEM -> applyNight(positionLights ?: systemNight)
+            CarPlayNightMode.ANDROID -> applyNight(systemNight)
             CarPlayNightMode.DAY -> applyNight(false)
             CarPlayNightMode.NIGHT -> applyNight(true)
             CarPlayNightMode.AMBIENT -> {

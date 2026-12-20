@@ -145,6 +145,9 @@ internal class ClusterMapPresentation(
             leftMargin = dp(32)
             rightMargin = dp(32)
         })
+        val onLayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutSongAndGuidance() }
+        turnCardView?.addOnLayoutChangeListener(onLayout)
+        songTextView?.addOnLayoutChangeListener(onLayout)
         setContentView(root)
     }
 
@@ -158,11 +161,21 @@ internal class ClusterMapPresentation(
     /** Music apps may supply a changing title as a lyric line; otherwise this is title and artist. */
     fun setInstrumentSongText(text: String?) {
         songText = text?.trim()?.takeIf { it.isNotEmpty() }
-        songTextView?.apply {
-            this.text = songText.orEmpty()
-            visibility = if (songText == null) View.GONE else View.VISIBLE
-        }
+        songTextView?.text = songText.orEmpty()
+        layoutSongAndGuidance()
         updateWaitingLabel()
+    }
+
+    private fun layoutSongAndGuidance() {
+        val song = songTextView ?: return
+        val card = turnCardView ?: return
+        val bottom = (song.layoutParams as FrameLayout.LayoutParams).bottomMargin
+        val fits = card.setSongInset(if (songText != null) song.height + bottom + dp(8) else 0)
+        song.visibility = when {
+            songText == null -> View.GONE
+            fits -> View.VISIBLE
+            else -> View.INVISIBLE // Keep its measured height until there is enough space again.
+        }
     }
 
     private fun updateWaitingLabel() {
@@ -186,6 +199,7 @@ internal class ClusterMapPresentation(
 
     fun setTurnCardOverlay(xPercent: Int, yPercent: Int, sizePercent: Int) {
         turnCardView?.setLayout(xPercent, yPercent, sizePercent)
+        layoutSongAndGuidance()
     }
 
     fun setTurnCardNightMode(night: Boolean) {
@@ -198,6 +212,7 @@ internal class ClusterMapPresentation(
 
     fun setTurnCardGuidance(guidance: ClusterTurnGuidance?) {
         turnCardView?.setGuidance(guidance)
+        layoutSongAndGuidance()
     }
 
     companion object {

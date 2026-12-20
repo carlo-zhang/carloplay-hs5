@@ -466,6 +466,9 @@ class CarPlayController(
         }
     }
 
+    /** A replacement projection activity can attach after onSessionActive was already delivered. */
+    fun currentAirPlaySession(): AirPlaySession? = if (closed) null else activeSession
+
     fun isClosed(): Boolean = closed
 
     fun hasActiveAirPlayAttachment(): Boolean = synchronized(lifecycleLock) {

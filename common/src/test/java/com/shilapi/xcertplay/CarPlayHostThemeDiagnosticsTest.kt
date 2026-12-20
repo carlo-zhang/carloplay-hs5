@@ -70,6 +70,26 @@ class CarPlayHostThemeDiagnosticsTest {
         assertTrue(log.contains("THEME_DIAGNOSTIC send source=configuration-callback applied=light commandWritten=false"))
     }
 
+    @Test fun lightsDriveTheActivePhoneAndSuppressRepeatedOrConflictingReadings() {
+        val session = mock(AirPlaySession::class.java)
+        setField("activeAirPlaySession", session)
+        val controller = activity.javaClass.getDeclaredMethod("getNightModeController")
+            .apply { isAccessible = true }.invoke(activity) as CarPlayNightModeController
+        controller.configure(CarPlayNightMode.SYSTEM, true)
+        controller.exteriorLightsChanged(false)
+        controller.exteriorLightsChanged(false)
+        controller.exteriorLightsChanged(null)
+        refresh(Configuration.UI_MODE_NIGHT_NO, ThemeModeDiagnostics.Source.CALLBACK)
+        refresh(Configuration.UI_MODE_NIGHT_YES, ThemeModeDiagnostics.Source.CALLBACK)
+        commands.runAll()
+        verify(session, times(1)).setNightMode(false)
+        verify(session, times(0)).setNightMode(true)
+        controller.exteriorLightsChanged(true)
+        commands.runAll()
+        verify(session, times(1)).setNightMode(true)
+        controller.stopExteriorLights()
+    }
+
     @Test fun fixedDayIsNotOverriddenBySystemNightAndDiagnosticsKeepBothStates() {
         val session = mock(AirPlaySession::class.java)
         setField("activeAirPlaySession", session)

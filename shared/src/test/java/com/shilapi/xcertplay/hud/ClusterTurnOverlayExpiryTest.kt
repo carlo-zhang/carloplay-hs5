@@ -10,6 +10,17 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE)
 class ClusterTurnOverlayExpiryTest {
+    @Test fun tripSummaryAndRoadReachTheCardAndClearAtArrival() = withRoute { route, _, events ->
+        route.accept(0x5202, tlv(1, 0, 7) + tlv(4, 65, 49, 0))
+        route.accept(0x5201, tlv(0x05, 0, 0, 0, 0, 0x68, 0xd5, 0x2a, 0x40) +
+            tlv(0x06, 0, 0, 0, 0, 0, 0, 1, 44) + tlv(0x07, 0, 0, 16, 0))
+        BydNavigationOutputs.refreshTurnOverlay()
+        assertEquals(ClusterTurnGuidance(2, 0, 150, "A1", 0x68d52a40L, 300, 4096), events.last())
+        route.accept(0x5201, tlv(1, 2))
+        BydNavigationOutputs.refreshTurnOverlay()
+        assertNull(events.last())
+    }
+
     @Test fun silentRouteClearsThePublishedCardWithoutAnotherPhonePacket() = withRoute { route, advance, events ->
         advance(120_000_000_000L)
         assertNull(route.currentApple())

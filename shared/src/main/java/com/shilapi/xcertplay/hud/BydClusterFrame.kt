@@ -28,7 +28,7 @@ internal data class BydClusterFrame(
         /** Apple iAP2 RouteGuidanceManeuverType -> AMap NEW_ICON (+ ROUNG_ABOUT_NUM). */
         fun from(maneuver: BydAppleManeuver): BydClusterFrame {
             val leftHandTraffic = maneuver.drivingSide == 1
-            val distance = maneuver.distanceMeters.coerceAtLeast(0)
+            val distance = maneuver.distanceMeters?.coerceAtLeast(0) ?: 0
             val type = maneuver.type
             val road = maneuver.road
             val remainingMeters = maneuver.remainingMeters?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt() ?: -1

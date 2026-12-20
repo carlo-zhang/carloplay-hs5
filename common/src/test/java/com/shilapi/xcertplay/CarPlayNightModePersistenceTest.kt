@@ -59,7 +59,7 @@ class CarPlayNightModePersistenceTest {
         }
     }
 
-    @Test fun allFourModesRoundTripWithoutChangingOtherPreferences() {
+    @Test fun allModesRoundTripWithoutChangingOtherPreferences() {
         AirPlayPersistence.saveFps(context, 60)
         for (mode in CarPlayNightMode.entries) {
             AirPlayPersistence.saveCarPlayNightMode(context, mode)

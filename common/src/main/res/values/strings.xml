@@ -710,7 +710,7 @@
     <string name="free_app_notice_message">This is a free APK. Do not pay anyone to obtain it.\n\nThe developer assumes no responsibility or liability for its use.\n\nFor assistance, contact QQ: 1274234398.\n\nYou must confirm that you have read this notice before continuing.</string>
     <string name="free_app_notice_confirm">I have read and agree</string>
     <string name="hongqi_music_reactive_ambient">Music-reactive ambient lighting</string>
-    <string name="hongqi_music_reactive_ambient_description">Let the factory HS5 ambient-light controller follow CarPlay media. Calls, Siri, paused playback and disconnection automatically restore the previous mode.</string>
+    <string name="hongqi_music_reactive_ambient_description">Let the HS5 controller follow music playback. Keep the effect over short track changes. Restore the previous mode on sustained silence, a call, Siri or disconnection.</string>
     <string name="computer_adb_title">Connect a computer with ADB</string>
     <string name="computer_adb_instructions">Connect the computer to the car hotspot or the same local network. Enable USB debugging in the system developer settings. If network debugging is not enabled, first connect by USB and run: adb tcpip 5555. Then run the matching command below on your computer and approve its debugging key on the car. Each address is a candidate; computer access depends on the car network and firewall. This app cannot turn on a disabled system debugging service. To collect a crash: adb logcat -d -s AndroidRuntime:E</string>
     <string name="computer_adb_checking">Checking the local debugging service…</string>

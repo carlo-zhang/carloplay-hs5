@@ -383,7 +383,7 @@ class DiPlayActivity : ComponentActivity() {
         shellClock = label("", 17, TEXT, true).also {
             addView(it, LinearLayout.LayoutParams(dp(90), dp(44)))
         }
-        shellConnectionStatus = label("", 15, TEXT, true).apply {
+        shellConnectionStatus = label("", 15, ACCENT, true).apply {
             gravity = Gravity.CENTER
             background = rounded(ACCENT_SOFT, ACCENT_SOFT)
             setPadding(dp(16), 0, dp(16), 0)
@@ -416,8 +416,7 @@ class DiPlayActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(58)
             setPadding(dp(14), dp(8), dp(10), dp(8))
-            background = rounded(if (selected) ACCENT else SURFACE,
-                if (selected) ACCENT else SURFACE)
+            background = if (selected) buttonBackground(true) else rounded(SURFACE, SURFACE)
             isClickable = true
             isFocusable = true
             setOnClickListener { page = destination; render() }
@@ -493,7 +492,7 @@ class DiPlayActivity : ComponentActivity() {
                 20, TEXT, true,
             ))
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        status = label(getString(R.string.ready_when_you_are), 17, TEXT, true).apply {
+        status = label(getString(R.string.ready_when_you_are), 17, ACCENT, true).apply {
             gravity = Gravity.CENTER
             background = rounded(ACCENT_SOFT, ACCENT_SOFT)
             setPadding(dp(16), 0, dp(16), 0)
@@ -593,6 +592,7 @@ class DiPlayActivity : ComponentActivity() {
             addView(label(getString(description), 12, MUTED))
         }, LinearLayout.LayoutParams(0, -2, 1f))
         line.addView(Switch(this@DiPlayActivity).apply {
+            useHs5Tint()
             isChecked = checked
             minHeight = dp(48)
             setOnCheckedChangeListener { _, value -> onChanged(value) }
@@ -682,7 +682,7 @@ class DiPlayActivity : ComponentActivity() {
             isClickable = true
             isFocusable = true
             foreground = android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(0x33A71930), null, null,
+                ColorStateList.valueOf(0x261261BB), null, null,
             )
             setOnClickListener { page = destination; render() }
         }
@@ -820,11 +820,20 @@ class DiPlayActivity : ComponentActivity() {
         }
         bydAdbSettings(content)
         section(content, getString(R.string.display_and_performance), R.drawable.ic_dp_display) { card ->
+            card.addView(ProjectionThemePicker(this, compact = isCompactLayout))
+            card.addView(label(getString(R.string.projection_theme_hint), 14, MUTED).apply {
+                setPadding(0, dp(8), 0, dp(16))
+            })
+            card.addView(button(getString(R.string.picture_adjustments), false) {
+                startActivity(Intent(this, CarPlayHostActivity::class.java)
+                    .putExtra("picture_controls", true).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            }, matchButton(0, 56).apply { bottomMargin = dp(24) })
             val nightModes = CarPlayNightMode.entries
             choice(
                 card,
                 getString(R.string.carplay_night_mode),
                 listOf(
+                    getString(R.string.carplay_night_lights),
                     getString(R.string.carplay_night_system),
                     getString(R.string.carplay_night_ambient),
                     getString(R.string.carplay_night_day),
@@ -843,10 +852,6 @@ class DiPlayActivity : ComponentActivity() {
             nightDelaySettingControl(card, R.string.ambient_delay_title, R.string.ambient_delay_hint,
                 0..60, 2, R.string.ambient_delay_summary, { AirPlayPersistence.loadAmbientDelaySeconds(this) },
                 save = { AirPlayPersistence.saveAmbientDelaySeconds(this, it) })
-            card.addView(button(getString(R.string.picture_adjustments), false) {
-                startActivity(Intent(this, CarPlayHostActivity::class.java)
-                    .putExtra("picture_controls", true).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
-            }, matchButton(0, 56).apply { bottomMargin = dp(24) })
             carPlaySizeControl(card)
             resolutionSettingControl(card, R.string.resolution, R.string.custom_resolution_hint,
                 30..100, 100, R.string.custom_resolution_summary, { AirPlayPersistence.loadDisplayScalePercent(this) }, reconnects = true,
@@ -1077,54 +1082,7 @@ class DiPlayActivity : ComponentActivity() {
                     } else {
                         if (diLink4) clusterSafeAreaControls(card)
                         val sizes = CarPlayClusterDisplay.scalePresets
-                        val contents = CarPlayClusterDisplay.Content.entries
-                        val content = AirPlayPersistence.loadClusterContent(this)
-                        val customCard = CarPlayClusterDisplay.usesCustomTurnCard(content)
-                        val officialCardOnly = content == CarPlayClusterDisplay.Content.TURN_CARD
-                        choice(card, getString(R.string.dashboard_shows), listOf(
-                            getString(R.string.dashboard_content_map),
-                            getString(R.string.dashboard_content_turn_card),
-                            getString(R.string.dashboard_content_map_with_turn_card),
-                            getString(R.string.dashboard_content_map_with_custom_turn_card),
-                        ), contents.indexOf(content).coerceAtLeast(0), reconnects = false) {
-                            val next = contents[it]
-                            AirPlayPersistence.saveClusterContent(this, next)
-                            render()
-                            if (content.url != next.url) reconnectForClusterMap()
-                        }
-                        if (customCard) {
-                            card.addView(overlaySliderRow(
-                                getString(R.string.turn_card_overlay_size),
-                                ClusterTurnCardOverlay.sizePercents,
-                                AirPlayPersistence.loadClusterTurnCardOverlaySizePercent(this),
-                            ) { it -> getString(R.string.turn_card_overlay_size_option, it) }
-                                .also { it.onSave = { v -> AirPlayPersistence.saveClusterTurnCardOverlaySizePercent(this, v) } })
-                            card.addView(overlaySliderRow(
-                                getString(R.string.turn_card_overlay_opacity),
-                                ClusterTurnCardOverlay.opacityPercents,
-                                AirPlayPersistence.loadClusterTurnCardOpacityPercent(this),
-                            ) { it -> getString(R.string.turn_card_overlay_opacity_option, it) }
-                                .also { it.onSave = { v -> AirPlayPersistence.saveClusterTurnCardOpacityPercent(this, v) } })
-                            card.addView(overlaySliderRow(
-                                getString(R.string.turn_card_overlay_horizontal),
-                                ClusterTurnCardOverlay.xPercents,
-                                AirPlayPersistence.loadClusterTurnCardOverlayXPercent(this),
-                            ) { it -> overlayOffsetLabel(it, getString(R.string.marker_left), getString(R.string.marker_right), 50) }
-                                .also { it.onSave = { v -> AirPlayPersistence.saveClusterTurnCardOverlayXPercent(this, v) } })
-                            card.addView(overlaySliderRow(
-                                getString(R.string.turn_card_overlay_vertical),
-                                ClusterTurnCardOverlay.yPercents,
-                                AirPlayPersistence.loadClusterTurnCardOverlayYPercent(this),
-                            ) { it -> overlayOffsetLabel(it, getString(R.string.marker_up), getString(R.string.marker_down), 40) }
-                                .also { it.onSave = { v -> AirPlayPersistence.saveClusterTurnCardOverlayYPercent(this, v) } })
-                            card.addView(button(getString(R.string.reset_turn_card_overlay), false) {
-                                AirPlayPersistence.saveClusterTurnCardOverlayXPercent(this, ClusterTurnCardOverlay.DEFAULT_X_PERCENT)
-                                AirPlayPersistence.saveClusterTurnCardOverlayYPercent(this, ClusterTurnCardOverlay.DEFAULT_Y_PERCENT)
-                                render()
-                            }, matchButton(10, 56))
-                            card.addView(label(getString(R.string.turn_card_overlay_note), 14, MUTED))
-                        }
-                        val turnCard = officialCardOnly
+                        val turnCard = clusterContentControls(card) == CarPlayClusterDisplay.Content.TURN_CARD
                         if (!diLink4) {
                             choice(card, getString(if (turnCard) R.string.turn_card_size else R.string.cluster_map_size),
                                 listOf(getString(R.string.cluster_size_standard), getString(R.string.cluster_size_larger), getString(R.string.cluster_size_largest)),
@@ -2564,13 +2522,92 @@ class DiPlayActivity : ComponentActivity() {
     private fun hasPreciseLocation() =
         checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    private fun clusterContentControls(card: LinearLayout): CarPlayClusterDisplay.Content {
+        val content = AirPlayPersistence.loadClusterContent(this)
+        val choices = listOf(
+            CarPlayClusterDisplay.Content.MAP to R.string.dashboard_content_map,
+            CarPlayClusterDisplay.Content.MAP_WITH_CUSTOM_CARD to R.string.hs5_navigation_details,
+            CarPlayClusterDisplay.Content.INSTRUMENTS to R.string.dashboard_content_map_with_turn_card,
+            CarPlayClusterDisplay.Content.TURN_CARD to R.string.dashboard_content_turn_card,
+        )
+        choice(card, getString(R.string.dashboard_shows), choices.map { getString(it.second) },
+            choices.indexOfFirst { it.first == content }, reconnects = false) { index ->
+            val next = choices[index].first
+            AirPlayPersistence.saveClusterContent(this, next)
+            render()
+            if (content.url != next.url) reconnectForClusterMap()
+        }
+        if (CarPlayClusterDisplay.usesOfficialTurnCard(content)) {
+            card.addView(label(getString(R.string.hs5_navigation_unavailable), 14, MUTED))
+        } else {
+            card.addView(label(getString(R.string.hs5_navigation_hint), 14, MUTED))
+        }
+        if (!CarPlayClusterDisplay.usesCustomTurnCard(content)) return content
+        card.addView(label(getString(R.string.hs5_navigation_position), 18, TEXT, true).apply {
+            setPadding(0, dp(14), 0, dp(4))
+        })
+        card.addView(label(getString(R.string.hs5_navigation_move_hint), 14, MUTED))
+        val sample = Hs5NavigationPreview(this)
+        card.addView(sample, LinearLayout.LayoutParams(-1, dp(176)).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(10)
+        })
+        val presets = row()
+        val x = AirPlayPersistence.loadClusterTurnCardOverlayXPercent(this)
+        val positions = listOf(24 to R.string.hs5_nav_left, 50 to R.string.hs5_nav_middle, 76 to R.string.hs5_nav_right)
+        for ((index, entry) in positions.withIndex()) {
+            presets.addView(button(getString(entry.second), x == entry.first) {
+                AirPlayPersistence.saveClusterTurnCardOverlayXPercent(this, entry.first)
+                render()
+            }, LinearLayout.LayoutParams(0, dp(52), 1f).apply { if (index > 0) marginStart = dp(8) })
+        }
+        card.addView(presets)
+        fun adjustment(title: Int, steps: List<Int>, value: Int, describe: (Int) -> String, save: (Int) -> Unit) {
+            card.addView(overlaySliderRow(getString(title), steps, value, describe).also { row ->
+                row.onSave = { v ->
+                    save(v)
+                    sample.update()
+                    if (title == R.string.turn_card_overlay_horizontal) {
+                        for (i in 0 until presets.childCount) {
+                            val selected = v == positions[i].first
+                            val item = presets.getChildAt(i) as Button
+                            item.setTextColor(if (selected) Color.WHITE else TEXT)
+                            item.background = buttonBackground(selected)
+                        }
+                    }
+                }
+            })
+        }
+        adjustment(R.string.turn_card_overlay_horizontal, ClusterTurnCardOverlay.xPercents, x,
+            { overlayOffsetLabel(it, getString(R.string.marker_left), getString(R.string.marker_right), 50) },
+            { AirPlayPersistence.saveClusterTurnCardOverlayXPercent(this, it) })
+        adjustment(R.string.turn_card_overlay_vertical, ClusterTurnCardOverlay.yPercents,
+            AirPlayPersistence.loadClusterTurnCardOverlayYPercent(this),
+            { overlayOffsetLabel(it, getString(R.string.marker_up), getString(R.string.marker_down), 50) },
+            { AirPlayPersistence.saveClusterTurnCardOverlayYPercent(this, it) })
+        adjustment(R.string.turn_card_overlay_size, ClusterTurnCardOverlay.sizePercents,
+            AirPlayPersistence.loadClusterTurnCardOverlaySizePercent(this),
+            { getString(R.string.turn_card_overlay_size_option, it) },
+            { AirPlayPersistence.saveClusterTurnCardOverlaySizePercent(this, it) })
+        adjustment(R.string.turn_card_overlay_opacity, ClusterTurnCardOverlay.opacityPercents,
+            AirPlayPersistence.loadClusterTurnCardOpacityPercent(this),
+            { getString(R.string.turn_card_overlay_opacity_option, it) },
+            { AirPlayPersistence.saveClusterTurnCardOpacityPercent(this, it) })
+        card.addView(button(getString(R.string.hs5_navigation_reset), false) {
+            AirPlayPersistence.resetNavigationCard(this)
+            render()
+        }, matchButton(10, 56))
+        return content
+    }
+
     private fun hongqiClusterLayoutControls(card: LinearLayout) {
+        val cardOnly = clusterContentControls(card) == CarPlayClusterDisplay.Content.TURN_CARD
         card.addView(label(getString(R.string.hongqi_cluster_layout), 18, TEXT, true).apply {
             setPadding(0, dp(14), 0, dp(4))
         })
         card.addView(label(getString(R.string.hongqi_cluster_layout_description), 14, MUTED))
         val sizes = CarPlayClusterDisplay.scalePresets
-        choice(card, getString(R.string.hongqi_cluster_scale),
+        choice(card, getString(if (cardOnly) R.string.turn_card_size else R.string.hongqi_cluster_scale),
             listOf(
                 getString(R.string.cluster_size_standard),
                 getString(R.string.cluster_size_larger),
@@ -2579,18 +2616,18 @@ class DiPlayActivity : ComponentActivity() {
             AirPlayPersistence.saveClusterMapScalePercent(this, sizes[it])
         }
         val across = CarPlayClusterDisplay.horizontalSteps.toList()
-        choice(card, getString(R.string.car_marker_horizontal),
+        choice(card, getString(if (cardOnly) R.string.turn_card_horizontal else R.string.car_marker_horizontal),
             across.map { markerStepLabel(it, getString(R.string.marker_left), getString(R.string.marker_right)) },
             across.indexOf(AirPlayPersistence.loadClusterMarkerHorizontalStep(this)).coerceAtLeast(0)) {
             AirPlayPersistence.saveClusterMarkerHorizontalStep(this, across[it])
         }
         val upDown = CarPlayClusterDisplay.verticalSteps.toList()
-        choice(card, getString(R.string.car_marker_vertical),
+        choice(card, getString(if (cardOnly) R.string.turn_card_vertical else R.string.car_marker_vertical),
             upDown.map { markerStepLabel(it, getString(R.string.marker_up), getString(R.string.marker_down)) },
             upDown.indexOf(AirPlayPersistence.loadClusterMarkerVerticalStep(this)).coerceAtLeast(0)) {
             AirPlayPersistence.saveClusterMarkerVerticalStep(this, upDown[it])
         }
-        card.addView(button(getString(R.string.reset_car_marker_to_centre), false) {
+        card.addView(button(getString(if (cardOnly) R.string.reset_turn_card_to_centre else R.string.reset_car_marker_to_centre), false) {
             AirPlayPersistence.saveClusterMapScalePercent(this, CarPlayClusterDisplay.scalePresets.first())
             AirPlayPersistence.saveClusterMarkerHorizontalStep(this, 0)
             AirPlayPersistence.saveClusterMarkerVerticalStep(this, 0)
@@ -3500,9 +3537,9 @@ class DiPlayActivity : ComponentActivity() {
     private fun paintChannel(index: Int, selected: Boolean) {
         val target = channelButtons.getOrNull(index) ?: return
         target.isSelected = selected
-        target.setTextColor(if (selected) BG else TEXT)
+        target.setTextColor(if (selected) Color.WHITE else TEXT)
         target.background = android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(0x336F9FD9),
+            ColorStateList.valueOf(0x261261BB),
             rounded(if (selected) ACCENT else SURFACE, if (selected) ACCENT else BORDER),
             null
         )
@@ -3568,11 +3605,16 @@ class DiPlayActivity : ComponentActivity() {
         build(card)
         parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) })
     }
+    private fun Switch.useHs5Tint() {
+        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_checked), intArrayOf())
+        thumbTintList = ColorStateList(states, intArrayOf(BORDER, ACCENT, Color.WHITE))
+        trackTintList = ColorStateList(states, intArrayOf(BORDER, 0xFF8DC5FF.toInt(), 0xFF97ABC1.toInt()))
+    }
     private fun toggle(parent: LinearLayout, title: String, description: String, value: Boolean, enabled: Boolean = true, save: (Boolean) -> Unit): Switch {
         val line = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, dp(12)) }
         val text = column(); text.addView(label(title, 18, TEXT, true)); text.addView(label(description, 14, MUTED).apply { setPadding(0, dp(6), dp(16), 0) })
         line.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
-        val control = Switch(this).apply { contentDescription = title; isChecked = value; isEnabled = enabled; minHeight = dp(56); buttonTintList = ColorStateList.valueOf(ACCENT); setOnCheckedChangeListener { _, checked -> save(checked) } }
+        val control = Switch(this).apply { contentDescription = title; isChecked = value; isEnabled = enabled; minHeight = dp(56); useHs5Tint(); setOnCheckedChangeListener { _, checked -> save(checked) } }
         line.addView(control)
         parent.addView(line)
         return control
@@ -3610,10 +3652,15 @@ class DiPlayActivity : ComponentActivity() {
     private fun button(title: String, primary: Boolean, click: () -> Unit) = Button(this).apply {
         text = title; isAllCaps = false; textSize = 18f; setTextColor(if (primary) Color.WHITE else TEXT)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        background = android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x33A71930), rounded(if (primary) ACCENT else SURFACE, if (primary) ACCENT else BORDER), null)
+        background = buttonBackground(primary)
         setPadding(dp(16), 0, dp(16), 0); minHeight = dp(56); stateListAnimator = null
         setOnClickListener { click() }
     }
+    private fun buttonBackground(primary: Boolean) = android.graphics.drawable.RippleDrawable(
+        ColorStateList.valueOf(0x261261BB),
+        if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(ACCENT, 0xFF0875CC.toInt())).apply {
+            cornerRadius = dp(16).toFloat()
+        } else rounded(SURFACE, BORDER), null)
     private fun rounded(color: Int, stroke: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(20).toFloat(); setStroke(dp(1), stroke) }
     private fun matchButton(top: Int = 0, height: Int = 68) = LinearLayout.LayoutParams(-1, dp(height)).apply { topMargin = dp(top) }
     private fun space(height: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(height)) }
@@ -3624,16 +3671,16 @@ class DiPlayActivity : ComponentActivity() {
         private const val FREE_APP_NOTICE_ACCEPTED = "free_app_notice_accepted_v1"
         private const val VEHICLE_VALIDATION_RETRY_MILLIS = 500L
         private const val ADB_KEY_SAVE_WAIT_MILLIS = 500L
-        private val BG = Color.rgb(242, 245, 250)
+        private val BG = Color.rgb(241, 247, 255)
         private val SURFACE = Color.rgb(255, 255, 255)
-        private val BORDER = Color.rgb(216, 222, 233)
-        private val ACCENT = Color.rgb(167, 25, 48)
-        private val ACCENT_SOFT = Color.rgb(249, 226, 231)
-        private val TEXT = Color.rgb(24, 32, 44)
-        private val MUTED = Color.rgb(100, 112, 132)
-        private val WARNING = Color.rgb(184, 102, 0)
+        private val BORDER = Color.rgb(208, 225, 245)
+        private val ACCENT = Color.rgb(18, 97, 187)
+        private val ACCENT_SOFT = Color.rgb(228, 241, 255)
+        private val TEXT = Color.rgb(18, 44, 74)
+        private val MUTED = Color.rgb(80, 104, 131)
+        private val WARNING = Color.rgb(151, 80, 0)
         private val WARNING_SOFT = Color.rgb(255, 241, 219)
-        private val SUCCESS = Color.rgb(31, 128, 74)
+        private val SUCCESS = Color.rgb(12, 113, 77)
         private val SUCCESS_SOFT = Color.rgb(225, 245, 233)
     }
 }

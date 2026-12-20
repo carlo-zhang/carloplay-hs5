@@ -89,8 +89,9 @@ object HongqiHudBridge {
     @Volatile private var ambientPlaybackRequested = false
     @Volatile private var factoryInstrumentReturnListener: (() -> Unit)? = null
     private var clusterMapActive = false
-    private var ambientOriginalMusicMode: Boolean? = null
-    private var ambientMusicActive = false
+    private val ambientMode = HongqiAmbientMode()
+    private val ambientChange = Runnable { applyMusicReactiveAmbientState() }
+    private val ambientRetry = Runnable { applyMusicReactiveAmbientState(retry = false) }
     private var factoryListener: HongqiFactoryInstrumentExitListener? = null
     private var factoryListenerTarget: IBinder? = null
     private var last: BydClusterFrame? = null
@@ -277,6 +278,8 @@ object HongqiHudBridge {
             appendLine("remoteClientAlive=${remoteTarget != null}")
             appendLine("hudManagerAlive=${hudTarget != null}")
             appendLine("vehicleStateManagerAlive=${stateTarget != null}")
+            appendLine("ambientManagerAlive=${ambientLight?.isBinderAlive == true} " +
+                "ambientPlaybackRequested=$ambientPlaybackRequested ambientApplied=${ambientMode.applied}")
             appendLine("hudCarSpeedRaw=${value(hudTarget, HUD_MANAGER, TX_HUD_CAR_SPEED)}")
             appendLine(
                 "vehicleCarSpeedRaw=${value(stateTarget, VEHICLE_STATE_MANAGER, TX_VEHICLE_CAR_SPEED)}",
@@ -359,17 +362,21 @@ object HongqiHudBridge {
      * Lets the factory ALCU perform its own music animation while CarPlay media is audible.
      * CarloCar only switches the OEM mode; it never writes colour or CAN frames directly.
      */
-    fun setMusicReactivePlaybackState(context: Context, active: Boolean) {
-        app = context.applicationContext
+    fun setMusicReactivePlaybackState(context: Context, active: Boolean, immediateStop: Boolean = false) {
+        val hold = HongqiAmbientMode.holdMs(ambientPlaybackRequested, active, immediateStop)
+        if (ambientPlaybackRequested == active && !immediateStop) return
         ambientPlaybackRequested = active
         initialize(context)
-        mainHandler.post(::applyMusicReactiveAmbientState)
+        mainHandler.removeCallbacks(ambientRetry)
+        mainHandler.removeCallbacks(ambientChange)
+        mainHandler.postDelayed(ambientChange, hold)
     }
 
     fun musicReactiveAmbientSettingChanged(context: Context) {
-        app = context.applicationContext
         initialize(context)
-        mainHandler.post(::applyMusicReactiveAmbientState)
+        mainHandler.removeCallbacks(ambientRetry)
+        mainHandler.removeCallbacks(ambientChange)
+        mainHandler.post(ambientChange)
     }
 
     /** Called by the cluster presentation owner; route state is checked again before switching. */
@@ -513,71 +520,35 @@ object HongqiHudBridge {
 
     private fun resetAmbientManager() {
         ambientLight = null
-        ambientMusicActive = false
-        ambientOriginalMusicMode = null
+        mainHandler.removeCallbacks(ambientRetry)
+        ambientMode.disconnected()
     }
 
-    @Synchronized
-    private fun applyMusicReactiveAmbientState() {
+    private fun applyMusicReactiveAmbientState(retry: Boolean = true) {
         val context = app ?: return
         val target = ambientLight?.takeIf(IBinder::isBinderAlive) ?: return
-        val shouldEnable =
-            BydOutputSettings.hongqiMusicReactiveAmbient(context) && ambientPlaybackRequested
+        val enable = ambientPlaybackRequested && BydOutputSettings.hongqiMusicReactiveAmbient(context)
+        val before = ambientMode.applied
+        val accepted = ambientMode.apply(enable, object : HongqiAmbientMode.Device {
+            override fun musicMode(): Boolean? =
+                when (transact(target, AMBIENT_LIGHT_MANAGER, TX_AMBIENT_GET_MUSIC_MODE) {}) {
+                    0 -> false
+                    1 -> true
+                    else -> null
+                }
 
-        if (shouldEnable) {
-            if (ambientMusicActive) return
-            if (ambientOriginalMusicMode == null) {
-                ambientOriginalMusicMode = transact(
-                    target,
-                    AMBIENT_LIGHT_MANAGER,
-                    TX_AMBIENT_GET_MUSIC_MODE,
-                ) {}?.takeIf { it >= 0 }?.let { it != 0 }
-            }
-            val modeResult = transact(
-                target,
-                AMBIENT_LIGHT_MANAGER,
-                TX_AMBIENT_SET_MUSIC_MODE,
-            ) { writeInt(1) }
-            val stateResult = transact(
-                target,
-                AMBIENT_LIGHT_MANAGER,
-                TX_AMBIENT_SET_HEAD_UNIT_MUSIC_STATE,
-            ) { writeInt(1) }
-            if (modeResult != null && modeResult >= 0 &&
-                stateResult != null && stateResult >= 0
-            ) {
-                ambientMusicActive = true
-                Log.i(TAG, "HS5 music-reactive ambient lighting enabled")
-            } else {
-                transact(
-                    target,
-                    AMBIENT_LIGHT_MANAGER,
-                    TX_AMBIENT_SET_HEAD_UNIT_MUSIC_STATE,
-                ) { writeInt(0) }
-                val restore = ambientOriginalMusicMode == true
-                transact(
-                    target,
-                    AMBIENT_LIGHT_MANAGER,
-                    TX_AMBIENT_SET_MUSIC_MODE,
-                ) { writeInt(if (restore) 1 else 0) }
-                ambientOriginalMusicMode = null
-                Log.w(TAG, "HS5 music-reactive ambient lighting command rejected")
-            }
-        } else if (ambientMusicActive || ambientOriginalMusicMode != null) {
-            transact(
-                target,
-                AMBIENT_LIGHT_MANAGER,
-                TX_AMBIENT_SET_HEAD_UNIT_MUSIC_STATE,
-            ) { writeInt(0) }
-            val restore = ambientOriginalMusicMode == true
-            transact(
-                target,
-                AMBIENT_LIGHT_MANAGER,
-                TX_AMBIENT_SET_MUSIC_MODE,
-            ) { writeInt(if (restore) 1 else 0) }
-            ambientMusicActive = false
-            ambientOriginalMusicMode = null
-            Log.i(TAG, "HS5 music-reactive ambient lighting restored")
+            override fun setMusicMode(enabled: Boolean) =
+                transactInts(target, AMBIENT_LIGHT_MANAGER, TX_AMBIENT_SET_MUSIC_MODE, if (enabled) 1 else 0)
+
+            override fun setPlayback(playing: Boolean) =
+                transactInts(target, AMBIENT_LIGHT_MANAGER, TX_AMBIENT_SET_HEAD_UNIT_MUSIC_STATE, if (playing) 1 else 0)
+        })
+        mainHandler.removeCallbacks(ambientRetry)
+        if (!accepted) {
+            Log.w(TAG, "HS5 ambient music command rejected enable=$enable retry=$retry")
+            if (retry) mainHandler.postDelayed(ambientRetry, RECONNECT_DELAY_MILLIS)
+        } else if (before != ambientMode.applied) {
+            Log.i(TAG, "HS5 music-reactive ambient lighting active=${ambientMode.applied}")
         }
     }
 

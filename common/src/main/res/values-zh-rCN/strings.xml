@@ -597,7 +597,7 @@
     <string name="settings_category_connection">连接与启动</string>
     <string name="settings_category_connection_summary">蓝牙、Wi-Fi、热点、连接后自动投屏和开机自启动</string>
     <string name="settings_category_display">主屏幕显示</string>
-    <string name="settings_category_display_summary">分辨率、帧率、解码方式、日夜模式和系统栏</string>
+    <string name="settings_category_display_summary">投屏主题、跟随车灯、分辨率、帧率和系统栏</string>
     <string name="settings_category_cluster">仪表与 HUD</string>
     <string name="settings_category_cluster_summary">仪表地图、手势、歌词和原车 HUD 导航</string>
     <string name="settings_category_audio">音频通道</string>
@@ -692,7 +692,7 @@
     <string name="permission_overlay">悬浮窗</string>
     <string name="permission_accessibility">方向盘</string>
     <string name="hongqi_cluster_layout">仪表显示区域</string>
-    <string name="hongqi_cluster_layout_description">调整 HS5 仪表地图缩放和车辆标记位置，更改将在下次连接时生效。</string>
+    <string name="hongqi_cluster_layout_description">调整地图缩放和标记位置不影响原车车速与警示区。更改后重连生效。</string>
     <string name="hongqi_cluster_scale">仪表地图缩放</string>
     <string name="device_management">手机连接管理</string>
     <string name="saved_devices">已连接过的手机</string>
@@ -710,7 +710,7 @@
     <string name="free_app_notice_message">此为免费 APK，请不要付费获取。\n\n开发者不承担任何责任。\n\n如有需求请联系 QQ：1274234398。\n\n点击“我已阅读并确认”后方可继续使用。</string>
     <string name="free_app_notice_confirm">我已阅读并确认</string>
     <string name="hongqi_music_reactive_ambient">音乐律动氛围灯</string>
-    <string name="hongqi_music_reactive_ambient_description">播放 CarPlay 音乐时由红旗原车氛围灯控制器随音乐变色；通话、Siri、暂停或断开后自动恢复原模式。</string>
+    <string name="hongqi_music_reactive_ambient_description">原车氛围灯随音乐播放律动，切歌短暂停顿时保留灯效。持续静音、通话、Siri 或断开后恢复原模式。</string>
     <string name="computer_adb_title">电脑连接车机 ADB</string>
     <string name="computer_adb_instructions">电脑连接车机热点或与车机处于同一局域网。在系统开发者选项开启 USB 调试。若网络调试尚未开启，先用 USB 连接电脑，执行：adb tcpip 5555。然后在电脑执行下方对应地址的命令，并在车机上允许该电脑的调试授权。下列地址仅为候选地址，能否访问取决于车机网络和防火墙。应用无法自行开启被系统关闭的调试服务。抓取闪退记录可执行：adb logcat -d -s AndroidRuntime:E</string>
     <string name="computer_adb_checking">正在检查本机调试服务…</string>

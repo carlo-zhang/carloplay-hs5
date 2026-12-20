@@ -177,6 +177,8 @@ class AndroidMediaSink(
     private val phoneChannel: Int = 0,
     navigationMusicPercent: Int = 30,
     callMicrophoneGainDb: Int = CallMicrophoneGain.DEFAULT_DB,
+    /** Notify only on activity edges. Vehicle I/O remains outside the renderer. */
+    private val onMusicActivityChanged: (AndroidMediaSink) -> Unit = {},
 ) : MediaSink {
     private val reportAudio: (String) -> Unit = { message -> runCatching { onAudioDiagnostic(message) } }
     private val appContext = context?.applicationContext
@@ -333,10 +335,22 @@ class AndroidMediaSink(
         audioRenderers[id]?.musicSampleTime(firstSample)
 
     override fun onAudioStopped(id: AudioStreamId) {
-        audioRenderers.remove(id)?.close()
+        val removed = audioRenderers.remove(id)
+        removed?.close()
+        if (removed?.audibleMusic == true) notifyMusicActivity()
         updateMediaAudio(id, false)
         updateTelephonyAudio(id, false)
         updateSpeechRecognitionAudio(id, false, false)
+    }
+
+    fun hasAudibleMusic(): Boolean = audioRenderers.values.any { it.audibleMusic }
+
+    fun hasVoiceActivity(): Boolean = isTelephonyActive() || synchronized(speechRecognitionAudioTypes) {
+        speechRecognitionAudioTypes.isNotEmpty() || speechRecognitionMicrophoneTypes.isNotEmpty()
+    }
+
+    private fun notifyMusicActivity() {
+        runCatching { onMusicActivityChanged(this) }
     }
 
     private fun updateMediaAudio(id: AudioStreamId, active: Boolean) {
@@ -356,7 +370,10 @@ class AndroidMediaSink(
             if (active) telephonyAudioTypes.add(id) else telephonyAudioTypes.remove(id)
             before to telephonyAudioTypes.isNotEmpty()
         }
-        if (before != after) onTelephonyAudioChanged(after)
+        if (before != after) {
+            notifyMusicActivity()
+            onTelephonyAudioChanged(after)
+        }
         if (!after) carPlayTelephonyScoReleased = false
     }
 
@@ -369,7 +386,10 @@ class AndroidMediaSink(
             before to (speechRecognitionAudioTypes.isNotEmpty() ||
                 speechRecognitionMicrophoneTypes.isNotEmpty())
         }
-        if (before != after) onSpeechRecognitionAudioChanged(after)
+        if (before != after) {
+            notifyMusicActivity()
+            onSpeechRecognitionAudioChanged(after)
+        }
     }
 
     override fun onMicrophoneStarted(id: AudioStreamId, config: MicrophoneConfig) {
@@ -488,6 +508,7 @@ class AndroidMediaSink(
         recoveryExecutor.shutdownNow()
         audioRenderers.values.forEach(AudioRenderer::close)
         audioRenderers.clear()
+        notifyMusicActivity()
         val hadMedia = synchronized(mediaAudioTypes) { mediaAudioTypes.isNotEmpty().also { mediaAudioTypes.clear() } }
         if (hadMedia) onMediaAudioChanged(false)
         val hadTelephony = synchronized(telephonyAudioTypes) {
@@ -545,6 +566,7 @@ class AndroidMediaSink(
             navigationStreamType,
             mediaBufferMillis,
             reportAudio,
+            ::notifyMusicActivity,
         ).also { audioRenderers[id] = it }
     }
 }
@@ -965,6 +987,7 @@ private class AudioRenderer(
     private val navigationStreamType: Int,
     private val mediaBufferMillis: Int,
     private val report: (String) -> Unit,
+    private val onMusicActivityChanged: () -> Unit,
 ) : Closeable {
     private data class AudioPacket(val rtp: ByteArray, val sample: Int, val arrivalNs: Long)
     private val music = format.audioType == "media"
@@ -1009,6 +1032,16 @@ private class AudioRenderer(
     private val lastArrivalNs = AtomicLong()
     private val maxArrivalGapMs = AtomicLong()
     private val frameBytes = if (format.channels >= 2) 4 else 2
+    private val musicActivity = if (music) MusicActivity(format.sampleRate, frameBytes) else null
+    @Volatile var audibleMusic = false
+        private set
+
+    private fun publishActivity(active: Boolean) {
+        if (audibleMusic == active) return
+        audibleMusic = active
+        onMusicActivityChanged()
+    }
+
     private var totalWrittenFrames = 0L
     private var writtenFramesThisWindow = 0L
     private var writeErrorsThisWindow = 0
@@ -1601,6 +1634,7 @@ private class AudioRenderer(
             val guidance = mappedChannel == AudioChannel.NAVIGATION &&
                 NavigationDucking.audible(data, written, count)
             val framesWritten = count / frameBytes
+            musicActivity?.written(data, written, framesWritten)
             clock?.written(sample + written / frameBytes, framesWritten)
             written += count
             totalWrittenFrames += framesWritten
@@ -1660,6 +1694,9 @@ private class AudioRenderer(
                     report("Audio: music playback head stalled, using estimated feedback")
                 }
             }
+        }
+        musicActivity?.let {
+            publishActivity(it.playing(clock?.played, playbackStarted, SystemClock.elapsedRealtime()))
         }
         if (head != null && bufferProgress.shouldRebuffer(mappedChannel == AudioChannel.MEDIA, playbackStarted,
                 track.underrunCount > underrunsAtPlaybackStart, drained, head)) {
@@ -1765,6 +1802,7 @@ private class AudioRenderer(
 
     @Synchronized
     private fun release() {
+        publishActivity(false)
         clock = null
         abandonAudioFocus()
         val codec = codec

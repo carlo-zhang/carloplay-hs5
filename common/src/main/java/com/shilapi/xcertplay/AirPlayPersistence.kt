@@ -660,6 +660,18 @@ object AirPlayPersistence {
             .putBoolean(KEY_CENTER_MAP_FOLLOWS_DASHBOARD, enabled).apply()
     }
 
+    fun resetNavigationCard(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_CLUSTER_TURN_CARD_OVERLAY_X)
+            .remove(KEY_CLUSTER_TURN_CARD_OVERLAY_Y)
+            .remove(KEY_CLUSTER_TURN_CARD_OVERLAY_POSITION)
+            .remove(KEY_CLUSTER_TURN_CARD_OVERLAY_SIZE_PERCENT)
+            .remove(KEY_CLUSTER_TURN_CARD_OVERLAY_SIZE)
+            .remove(KEY_CLUSTER_TURN_CARD_OPACITY)
+            .apply()
+        overlaySettingsListener?.invoke()
+    }
+
     fun loadClusterTurnCardOverlaySizePercent(context: Context): Int {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.contains(KEY_CLUSTER_TURN_CARD_OVERLAY_SIZE_PERCENT)) {

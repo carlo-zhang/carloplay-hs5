@@ -10,7 +10,8 @@ internal class MusicPlaybackClock(val firstSample: Int) {
     private var nextSample = firstSample
     private var lastDecoded = firstSample
     private var written = 0L
-    private var played = 0L
+    var played = 0L
+        private set
 
     @Volatile var sampleTime = firstSample.toLong() and MASK
         private set

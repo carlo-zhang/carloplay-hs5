@@ -112,6 +112,7 @@ class CarPlayHostActivity : ComponentActivity() {
     )
 
     private var connectionPanel: View? = null
+    private var refreshProjectionTheme: (() -> Unit)? = null
     private var wifiRecoveryButton: View? = null
     private var reconnectAttempts = 0
     private lateinit var airPlayIdentity: AirPlayIdentity
@@ -343,9 +344,6 @@ class CarPlayHostActivity : ComponentActivity() {
     private var advancedAudioChannelMappingSupported = false
     private var advancedAudioChannelMapping = false
     private var navigationStreamType = 14
-    @Volatile private var mediaAudioActive = false
-    @Volatile private var telephonyAudioActive = false
-    @Volatile private var speechRecognitionAudioActive = false
     private var debugLogsEnabled = false
     private var autoStartOnBoot = false
     private var manufacturer = AirPlayPersistence.DEFAULT_MANUFACTURER
@@ -395,6 +393,7 @@ class CarPlayHostActivity : ComponentActivity() {
             initialNight = darkMode,
         ) { night ->
             darkMode = night
+            refreshProjectionTheme?.invoke()
             applyClusterTurnOverlay()
             appendLog("CarPlay switched to ${if (night) "night" else "day"} mode")
             logThemeState(nightModeDiagnosticSource, resources.configuration)
@@ -424,7 +423,6 @@ class CarPlayHostActivity : ComponentActivity() {
     private val airPlayCommandExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val vehicleSignalExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val vehicleLightReadInFlight = AtomicBoolean(false)
-    @Volatile private var vehicleLightNight: Boolean? = null
     private val logLines = ArrayDeque<LogEntry>()
     private val expireOldLogLines = Runnable { refreshLogView(System.currentTimeMillis()) }
     private val refreshTurnOverlay = object : Runnable {
@@ -433,10 +431,23 @@ class CarPlayHostActivity : ComponentActivity() {
             mainHandler.postDelayed(this, 1_000L)
         }
     }
-    // Some head units (e.g. BYD DiLink) update resources.configuration for day/night
-    // without delivering onConfigurationChanged, so poll while the activity is visible.
+    // The dashboard can keep showing navigation when the projection activity is in the background.
+    private fun needsThemePolling(): Boolean = !isDestroyed && !shuttingDown.get() &&
+        (isActivityStarted || (activeAirPlaySession != null && CarPlayBackgroundSession.isOwner(this) &&
+            carPlayNightMode == CarPlayNightMode.SYSTEM))
+
+    private fun refreshThemePolling() {
+        mainHandler.removeCallbacks(pollConfiguration)
+        if (needsThemePolling()) mainHandler.post(pollConfiguration)
+        else nightModeController.stopExteriorLights()
+    }
+
     private val pollConfiguration = object : Runnable {
         override fun run() {
+            if (!needsThemePolling()) {
+                nightModeController.stopExteriorLights()
+                return
+            }
             refreshConfiguration(source = ThemeModeDiagnostics.Source.POLL)
             pollHongqiExteriorLight()
             mainHandler.postDelayed(this, CONFIGURATION_POLL_INTERVAL_MILLIS)
@@ -557,7 +568,7 @@ class CarPlayHostActivity : ComponentActivity() {
         ambientDelaySeconds = AirPlayPersistence.loadAmbientDelaySeconds(this)
         nightModeController.configure(
             carPlayNightMode,
-            vehicleLightNight ?: nightModeOrNull(resources.configuration.uiMode) ?: false,
+            nightModeOrNull(resources.configuration.uiMode) ?: darkMode,
             ambientLightThreshold,
             ambientDelaySeconds,
         )
@@ -712,11 +723,9 @@ class CarPlayHostActivity : ComponentActivity() {
         isActivityStarted = true
         if (com.shilapi.xcertplay.hud.HongqiHudBridge.available(this)) {
             com.shilapi.xcertplay.hud.HongqiHudBridge.initialize(applicationContext)
-            pollHongqiExteriorLight()
         }
         logThemeState(ThemeModeDiagnostics.Source.START, resources.configuration)
-        mainHandler.removeCallbacks(pollConfiguration)
-        mainHandler.post(pollConfiguration)
+        refreshThemePolling()
         CenterMapOverlay.onDiPlayScreenShown()
         homeMonitor?.stop()
         homeScreenVisible = null
@@ -727,7 +736,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val savedNightMode = AirPlayPersistence.loadCarPlayNightMode(this)
         val savedThreshold = AirPlayPersistence.loadAmbientLightThreshold(this)
         val savedDelay = AirPlayPersistence.loadAmbientDelaySeconds(this)
-        val systemNight = vehicleLightNight ?: nightModeOrNull(resources.configuration.uiMode) ?: false
+        val systemNight = nightModeOrNull(resources.configuration.uiMode) ?: darkMode
         if (savedNightMode != carPlayNightMode || savedThreshold != ambientLightThreshold || savedDelay != ambientDelaySeconds) {
             carPlayNightMode = savedNightMode
             ambientLightThreshold = savedThreshold
@@ -735,6 +744,8 @@ class CarPlayHostActivity : ComponentActivity() {
             nightModeController.configure(carPlayNightMode, systemNight, ambientLightThreshold, ambientDelaySeconds)
         }
         nightModeController.resume(systemNight)
+        refreshProjectionTheme?.invoke()
+        refreshThemePolling()
         if (!menuOpen) {
             displayScalePercent = AirPlayPersistence.loadDisplayScalePercent(this)
             displayScaleTenths = CarPlayDisplayScale.sanitize((displayScalePercent + 5) / 10)
@@ -1064,7 +1075,7 @@ class CarPlayHostActivity : ComponentActivity() {
         // The controller, USB/iAP2 link, and VPN attachment intentionally outlive the UI.
         isActivityStarted = false
         logThemeState(ThemeModeDiagnostics.Source.STOP, resources.configuration)
-        mainHandler.removeCallbacks(pollConfiguration)
+        refreshThemePolling()
         super.onStop()
         if (!isFinishing && !isChangingConfigurations) CenterMapOverlay.scheduleShow()
     }
@@ -1203,9 +1214,11 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onDestroy() {
         nightModeController.pause()
-        resetMusicReactiveAmbient()
+        // A live background session keeps driving the factory lights through its sink.
+        if (CarPlayBackgroundSession.snapshot() == null) resetMusicReactiveAmbient()
         pictureBinding?.close()
         pictureBinding = null
+        refreshProjectionTheme = null
         mainHandler.removeCallbacks(refreshTurnOverlay)
         AirPlayPersistence.overlaySettingsListener = null
         com.shilapi.xcertplay.hud.BydNavigationOutputs.setTurnOverlayListener(null)
@@ -1225,7 +1238,9 @@ class CarPlayHostActivity : ComponentActivity() {
         mainHandler.removeCallbacks(applyDisplaySize)
         mainHandler.removeCallbacks(expireOldLogLines)
         mainHandler.removeCallbacks(pollConfiguration)
+        nightModeController.stopExteriorLights()
         vehicleSignalExecutor.shutdownNow()
+        airPlayCommandExecutor.shutdown()
         currentSurface?.let { surface ->
             sink?.clearSurface(SCREEN_TYPE_MAIN, surface)
             sink?.clearSurface(SCREEN_TYPE_ALT, surface)
@@ -1262,7 +1277,6 @@ class CarPlayHostActivity : ComponentActivity() {
                 )
             }
         }.apply {
-            setBackgroundColor(Color.rgb(12, 17, 27))
             isClickable = true
         }
         val panel = LinearLayout(this).apply {
@@ -1270,13 +1284,17 @@ class CarPlayHostActivity : ComponentActivity() {
             gravity = Gravity.CENTER
         }
         val icon = ImageView(this).apply {
-            setImageResource(R.drawable.ic_carplay)
-            contentDescription = getString(R.string.carplay)
+            setImageBitmap(BitmapFactory.decodeResource(resources, R.raw.ic_car_home))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(16).toFloat()
+            }
+            clipToOutline = true
+            contentDescription = getString(R.string.hongqi_brand)
         }
         panel.addView(icon, LinearLayout.LayoutParams(dp(88), dp(88)))
         val title = TextView(this).apply {
             text = getString(R.string.diplay)
-            setTextColor(Color.rgb(241, 245, 252))
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
@@ -1284,14 +1302,12 @@ class CarPlayHostActivity : ComponentActivity() {
         val stage = TextView(this).apply {
             text = getString(R.string.getting_carplay_ready)
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(241, 245, 252))
         }
         panel.addView(stage)
         val instructions = TextView(this).apply {
             text = if (wirelessEnabled) getString(R.string.keep_your_iphone_nearby_with_bluetooth_and_wi_fi_on_allow)
                 else getString(R.string.use_a_usb_data_cable_and_unlock_your_iphone_allow_trust_an)
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(168, 182, 202))
         }
         panel.addView(instructions)
         val recovery = Button(this).apply {
@@ -1305,20 +1321,46 @@ class CarPlayHostActivity : ComponentActivity() {
         val back = Button(this).apply {
             text = getString(R.string.back_to_diplay)
             isAllCaps = false
-            setTextColor(Color.rgb(12, 17, 27))
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(166, 200, 255))
-                cornerRadius = dp(20).toFloat()
-            }
             setOnClickListener { showDiPlayHome() }
         }
         panel.addView(back, LinearLayout.LayoutParams(dp(300), dp(64)))
         val gestureHint = TextView(this).apply {
             text = getString(R.string.open_diplay_settings_hint, gestureFingerCount)
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(168, 182, 202))
         }
         panel.addView(gestureHint)
+        var lastTheme: CarPlayPicture.Theme? = null
+        var lastNight: Boolean? = null
+        refreshProjectionTheme = {
+            val theme = CarPlayPicture.theme(CarPlayPicture.preferences(this)) ?: CarPlayPicture.Theme.ORIGINAL
+            val night = darkMode || theme == CarPlayPicture.Theme.DUSK
+            if (lastTheme != theme || lastNight != night) {
+                lastTheme = theme
+                lastNight = night
+                val accent = if (night) CarPlayPicture.Theme.DUSK.ink else theme.ink
+                val ink = if (night) Color.WHITE else MENU_INK
+                val secondary = if (night) 0xFFC1D5EF.toInt() else MENU_SECONDARY
+                viewport.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    if (night) intArrayOf(0xFF0D1C31.toInt(), 0xFF1B3756.toInt())
+                    else intArrayOf(Color.WHITE, theme.sky))
+                title.setTextColor(ink)
+                stage.setTextColor(accent)
+                instructions.setTextColor(secondary)
+                gestureHint.setTextColor(secondary)
+                back.setTextColor(if (night) 0xFF102038.toInt() else Color.WHITE)
+                back.background = GradientDrawable().apply {
+                    setColor(accent)
+                    cornerRadius = dp(18).toFloat()
+                }
+                recovery.setTextColor(ink)
+                recovery.background = GradientDrawable().apply {
+                    setColor(if (night) 0xFF233D5C.toInt() else Color.WHITE)
+                    setStroke(dp(1), accent)
+                    cornerRadius = dp(18).toFloat()
+                }
+            }
+        }
+        refreshProjectionTheme?.invoke()
         viewport.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         root.addView(viewport, FrameLayout.LayoutParams(-1, -1))
         var preparationHeight = -1
@@ -1388,7 +1430,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun buildSettingsMenu(): View {
         val overlay = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(0xB0132A43.toInt())
             isClickable = true
         }
         val panel = FrameLayout(this).apply {
@@ -1400,7 +1442,7 @@ class CarPlayHostActivity : ComponentActivity() {
             setPadding(dp(48), dp(36), dp(48), dp(36))
         }
         content.addView(
-            menuText(getString(R.string.carplay_settings), 32f, Color.WHITE, bold = true).apply {
+            menuText(getString(R.string.carplay_settings), 32f, MENU_INK, bold = true).apply {
                 setPadding(dp(56), 0, 0, 0)
             },
             LinearLayout.LayoutParams(
@@ -1965,7 +2007,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 text = "X"
                 isAllCaps = false
                 textSize = 22f
-                setTextColor(Color.WHITE)
+                setTextColor(MENU_INK)
                 backgroundTintList = ColorStateList.valueOf(MENU_TRACK_OFF)
                 contentDescription = getString(R.string.discard_changes_and_exit_settings)
                 minWidth = 0
@@ -2536,13 +2578,13 @@ class CarPlayHostActivity : ComponentActivity() {
         val left = RadioButton(this).apply {
             id = View.generateViewId()
             text = getString(R.string.left_hand_drive)
-            setTextColor(Color.WHITE)
+            setTextColor(MENU_INK)
             isChecked = !rightHandDrive
         }
         val right = RadioButton(this).apply {
             id = View.generateViewId()
             text = getString(R.string.right_hand_drive)
-            setTextColor(Color.WHITE)
+            setTextColor(MENU_INK)
             isChecked = rightHandDrive
         }
         group.addView(left)
@@ -2744,7 +2786,7 @@ class CarPlayHostActivity : ComponentActivity() {
             EditText(this@CarPlayHostActivity).apply {
                 setText(value)
                 textSize = 18f
-                setTextColor(Color.WHITE)
+                setTextColor(MENU_INK)
                 setHintTextColor(MENU_SECONDARY)
                 backgroundTintList = ColorStateList.valueOf(MENU_ACCENT)
                 minHeight = dp(48)
@@ -2972,7 +3014,7 @@ class CarPlayHostActivity : ComponentActivity() {
             ).apply { topMargin = dp(10) },
         )
 
-        val error = menuText("", 14f, Color.rgb(0xff, 0x7a, 0x7a)).apply {
+        val error = menuText("", 14f, MENU_DANGER).apply {
             visibility = View.GONE
         }
         manualFields.addView(
@@ -3410,10 +3452,10 @@ class CarPlayHostActivity : ComponentActivity() {
                 AirPlayPersistence.clearCustomAirPlayIcon(this)
             }
         }
-        val bitmap = customBitmap ?: BitmapFactory.decodeResource(resources, R.raw.placeholder_icon)
+        val bitmap = customBitmap ?: BitmapFactory.decodeResource(resources, R.raw.ic_car_home)
         preview.setImageBitmap(bitmap)
         iconStatusView?.text =
-            if (customBitmap != null) getString(R.string.custom_1_1_icon) else getString(R.string.default_placeholder_icon)
+            if (customBitmap != null) getString(R.string.custom_1_1_icon) else getString(R.string.default_icon)
     }
 
     private fun currentActivitySize(): DisplaySize? {
@@ -3558,37 +3600,38 @@ class CarPlayHostActivity : ComponentActivity() {
             },
             onMediaAudioChanged = { active ->
                 CarPlayMediaKeys.onMediaAudioChanged(active, diagnosticLog)
-                mediaAudioActive = active
-                updateMusicReactiveAmbient()
+            },
+            onMusicActivityChanged = { source ->
+                mainHandler.post {
+                    if (CarPlayBackgroundSession.active && CarPlayBackgroundSession.snapshot()?.sink === source) {
+                        updateMusicReactiveAmbient(source)
+                    }
+                }
             },
             onTelephonyAudioChanged = { active ->
                 if (active) controller?.onCarPlayCallStarted()
                 CarPlayMediaKeys.onCallChanged(active, diagnosticLog)
-                telephonyAudioActive = active
-                updateMusicReactiveAmbient()
             },
             onSpeechRecognitionAudioChanged = { active ->
                 controller?.onSpeechRecognitionAudioChanged(active)
-                speechRecognitionAudioActive = active
-                updateMusicReactiveAmbient()
             },
         )
     }
 
-    private fun updateMusicReactiveAmbient() {
+    private fun updateMusicReactiveAmbient(source: AndroidMediaSink) {
+        val interrupted = source.hasVoiceActivity()
         com.shilapi.xcertplay.hud.HongqiHudBridge.setMusicReactivePlaybackState(
             applicationContext,
-            mediaAudioActive && !telephonyAudioActive && !speechRecognitionAudioActive,
+            source.hasAudibleMusic() && !interrupted,
+            immediateStop = interrupted,
         )
     }
 
     private fun resetMusicReactiveAmbient() {
-        mediaAudioActive = false
-        telephonyAudioActive = false
-        speechRecognitionAudioActive = false
         com.shilapi.xcertplay.hud.HongqiHudBridge.setMusicReactivePlaybackState(
             applicationContext,
             false,
+            immediateStop = true,
         )
     }
 
@@ -3609,9 +3652,11 @@ class CarPlayHostActivity : ComponentActivity() {
                     }
                     activeAirPlaySession = session
                     CarPlayBackgroundSession.active = true
+                    sink?.let(::updateMusicReactiveAmbient)
                     reconnectAttempts = 0
                     logThemeState(ThemeModeDiagnostics.Source.SESSION_ACTIVE, resources.configuration)
                     syncAirPlayDarkMode(ThemeModeDiagnostics.Source.SESSION_ACTIVE)
+                    refreshThemePolling()
                     if (menuOpen) return@runOnUiThread
                     appendLog("AirPlay session active")
                 }
@@ -3619,7 +3664,10 @@ class CarPlayHostActivity : ComponentActivity() {
 
             override fun onSessionEnded(session: AirPlaySession) {
                 runOnUiThread {
-                    if (activeAirPlaySession === session) activeAirPlaySession = null
+                    if (activeAirPlaySession === session) {
+                        activeAirPlaySession = null
+                        refreshThemePolling()
+                    }
                     CarPlayBackgroundSession.active = false
                     if (controllerGeneration != restartGeneration) return@runOnUiThread
                     resetMusicReactiveAmbient()
@@ -3729,6 +3777,11 @@ class CarPlayHostActivity : ComponentActivity() {
             createSessionListener(generation),
             createStatusReporter(generation),
         )
+        // attachUi receives future events. Restore the existing session for live day/night updates.
+        snapshot.controller.currentAirPlaySession()?.let { session ->
+            activeAirPlaySession = session
+            syncAirPlayDarkMode(ThemeModeDiagnostics.Source.SESSION_ACTIVE)
+        }
         CarPlayMediaKeys.attach(this, snapshot.controller, sessionLog)
         HongqiWheelControls.attach(this, snapshot.controller, snapshot.sink, sessionLog)
         snapshot.sink.setScreenStreamActiveChangedListener { type, active ->
@@ -3870,7 +3923,7 @@ class CarPlayHostActivity : ComponentActivity() {
         lastConfiguration = Configuration(newConfig)
         nightModeDiagnosticSource = source
         try {
-            (vehicleLightNight ?: nightModeOrNull(newConfig.uiMode))?.let {
+            nightModeOrNull(newConfig.uiMode)?.let {
                 nightModeController.systemChanged(it)
             }
         } finally {
@@ -3880,10 +3933,8 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun pollHongqiExteriorLight() {
-        if (carPlayNightMode != CarPlayNightMode.SYSTEM ||
-            !com.shilapi.xcertplay.hud.HongqiHudBridge.available(this) ||
-            !vehicleLightReadInFlight.compareAndSet(false, true)
-        ) return
+        if (carPlayNightMode != CarPlayNightMode.SYSTEM || !vehicleLightReadInFlight.compareAndSet(false, true)) return
+        val requestedAt = SystemClock.elapsedRealtime()
         runCatching {
             vehicleSignalExecutor.execute {
                 val lightOn = runCatching {
@@ -3891,15 +3942,15 @@ class CarPlayHostActivity : ComponentActivity() {
                 }.getOrNull()
                 mainHandler.post {
                     vehicleLightReadInFlight.set(false)
-                    if (lightOn == null || lightOn == vehicleLightNight) return@post
-                    vehicleLightNight = lightOn
+                    if (!needsThemePolling() ||
+                        SystemClock.elapsedRealtime() - requestedAt > CONFIGURATION_POLL_INTERVAL_MILLIS
+                    ) return@post
                     nightModeDiagnosticSource = ThemeModeDiagnostics.Source.POLL
                     try {
-                        nightModeController.systemChanged(lightOn)
-                        appendLog(
-                            "HS5 exterior lights=${if (lightOn) "on" else "off"}; " +
-                                "CarPlay theme=${if (lightOn) "night" else "day"}",
-                        )
+                        if (nightModeController.exteriorLightsChanged(lightOn)) {
+                            appendLog("HS5 position lights=${if (lightOn == true) "on" else "off"} " +
+                                "CarPlay theme=${if (darkMode) "night" else "day"}")
+                        }
                     } finally {
                         nightModeDiagnosticSource = ThemeModeDiagnostics.Source.CARPLAY_MODE
                     }
@@ -3917,6 +3968,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun syncAirPlayDarkMode(source: ThemeModeDiagnostics.Source) {
+        if (isDestroyed || shuttingDown.get() || airPlayCommandExecutor.isShutdown) return
         val session = activeAirPlaySession
         val night = darkMode
         if (session == null) {
@@ -4190,7 +4242,7 @@ class CarPlayHostActivity : ComponentActivity() {
         controller?.sendTouch(emptyList())
         root.post {
             if (generation != picturePanelGeneration || isFinishing || isDestroyed) return@post
-            val panel = CarPlayPicturePanel(this, ::closePicturePanel)
+            val panel = CarPlayPicturePanel(this, { refreshProjectionTheme?.invoke() }, ::closePicturePanel)
             val availableWidth = (root.width - dp(24)).coerceAtLeast(1)
             val width = minOf(dp(420), if (root.width < dp(800)) availableWidth else (root.width * 0.42f).toInt())
             val height = minOf(dp(540), root.height - dp(24)).coerceAtLeast(1)
@@ -4578,12 +4630,13 @@ class CarPlayHostActivity : ComponentActivity() {
         const val SETTINGS_SWIPE_DISTANCE_DP = 72
         const val SETTINGS_SWIPE_DIRECTION_RATIO = 1.15f
         const val MAX_SETTINGS_MENU_WIDTH_PX = 1200
-        val MENU_BACKGROUND = Color.rgb(12, 16, 19)
-        val MENU_SECONDARY = Color.rgb(170, 180, 190)
-        val MENU_ACCENT = Color.rgb(127, 205, 154)
-        val MENU_ACCENT_TRACK = Color.rgb(78, 143, 102)
-        val MENU_TRACK_OFF = Color.rgb(64, 74, 80)
-        val MENU_BUTTON_TEXT = Color.rgb(8, 17, 11)
+        val MENU_BACKGROUND = Color.rgb(245, 250, 255)
+        val MENU_INK = Color.rgb(18, 44, 74)
+        val MENU_SECONDARY = Color.rgb(80, 104, 131)
+        val MENU_ACCENT = Color.rgb(18, 97, 187)
+        val MENU_ACCENT_TRACK = Color.rgb(141, 197, 255)
+        val MENU_TRACK_OFF = Color.rgb(196, 214, 234)
+        val MENU_BUTTON_TEXT = Color.WHITE
         val MENU_DANGER = Color.rgb(190, 45, 45)
         val NO_VIDEO_BACKGROUND = Color.rgb(0x16, 0x16, 0x18)
     }

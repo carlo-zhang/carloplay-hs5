@@ -223,6 +223,54 @@ class CarPlayNightModeControllerTest {
         assertEquals(CarPlayNightMode.SYSTEM, CarPlayNightMode.fromKey(null))
         assertEquals(CarPlayNightMode.SYSTEM, CarPlayNightMode.fromKey("future-mode"))
     }
+    @Test fun lightsOverrideAndroidAndExpireAfterTheLastValidReading() {
+        val f = Fixture()
+        f.controller.configure(CarPlayNightMode.SYSTEM, true)
+        assertTrue(f.controller.exteriorLightsChanged(false))
+        f.controller.systemChanged(true)
+        assertFalse(f.controller.night)
+        f.clock.advance(3_000)
+        assertFalse(f.controller.exteriorLightsChanged(false))
+        f.clock.advance(3_000)
+        assertFalse(f.controller.exteriorLightsChanged(null))
+        f.clock.advance(1_999)
+        assertFalse(f.controller.night)
+        f.clock.advance(1)
+        assertTrue(f.controller.night)
+        assertTrue(f.controller.exteriorLightsChanged(false))
+        assertEquals(listOf(true, false, true, false), f.output)
+    }
+
+    @Test fun activeBackgroundMapFollowsLightsAndResumeKeepsLastFreshReading() {
+        val f = Fixture()
+        f.controller.configure(CarPlayNightMode.SYSTEM, false)
+        f.controller.pause()
+        f.controller.exteriorLightsChanged(true)
+        f.controller.resume(false)
+        f.controller.exteriorLightsChanged(true)
+        assertEquals(listOf(true), f.output)
+        f.controller.exteriorLightsChanged(false)
+        assertEquals(listOf(true, false), f.output)
+        f.controller.stopExteriorLights()
+        assertTrue(f.clock.tasks.isEmpty())
+    }
+
+    @Test fun otherModesIgnoreLateLightReadsAndDoNotReuseOldLightValues() {
+        val f = Fixture(light = Light(available = false))
+        for (mode in listOf(CarPlayNightMode.ANDROID, CarPlayNightMode.AMBIENT,
+            CarPlayNightMode.DAY, CarPlayNightMode.NIGHT)) {
+            f.controller.configure(CarPlayNightMode.SYSTEM, false)
+            assertFalse(f.controller.night)
+            f.controller.exteriorLightsChanged(true)
+            f.controller.configure(mode, false)
+            assertFalse(f.controller.exteriorLightsChanged(mode != CarPlayNightMode.NIGHT))
+            assertTrue(f.clock.tasks.isEmpty())
+            assertEquals(mode == CarPlayNightMode.NIGHT, f.controller.night)
+            f.controller.systemChanged(true)
+            assertEquals(mode != CarPlayNightMode.DAY, f.controller.night)
+        }
+    }
+
     @Test fun defaultThresholdAndDelayApplyInBothDirections() {
         val f = Fixture()
         f.controller.configure(CarPlayNightMode.AMBIENT, false)

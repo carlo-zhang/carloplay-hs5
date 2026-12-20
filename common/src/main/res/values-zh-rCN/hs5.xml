@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="projection_theme">投屏主题</string>
+    <string name="projection_theme_hint">调整主屏投影的色调与明暗。“画面调整”可实时微调。导航日夜模式单独设置。</string>
+    <string name="projection_classic">原色</string>
+    <string name="projection_blue">冰川蓝</string>
+    <string name="projection_day">晴昼</string>
+    <string name="projection_soft">柔夜</string>
+    <string name="projection_restore_custom">恢复自定义</string>
+    <string name="projection_custom">自定义</string>
+    <string name="turn_card_remaining">剩余 %1$s</string>
+    <string name="hs5_navigation_details">地图与导航详情</string>
+    <string name="hs5_navigation_hint">选择“地图与导航详情”可显示 iPhone 提供的下一转向、路名、剩余距离和预计到达时间。导航结束后自动收起卡片。</string>
+    <string name="hs5_navigation_position">导航卡位置</string>
+    <string name="hs5_navigation_move_hint">仅移动导航卡。请在停车时调整，避开原车车速和警示区。</string>
+    <string name="hs5_navigation_preview">导航卡在仪表上的位置示意</string>
+    <string name="hs5_navigation_reset">重置导航卡</string>
+    <string name="hs5_nav_left">居左</string>
+    <string name="hs5_nav_middle">居中</string>
+    <string name="hs5_nav_right">居右</string>
+    <string name="hs5_navigation_unavailable">此显示方式需 iPhone 和导航应用支持。</string>
+    <string name="hs5_preview_road">滨湖路</string>
+    <string name="hs5_preview_title">位置示意</string>
+</resources>

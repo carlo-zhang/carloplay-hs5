@@ -6,6 +6,31 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BydHudRouteStateTest {
+    @Test fun nextTurnDoesNotInheritDistanceOrRoadFromThePreviousTurn() {
+        val state = populatedState()
+        state.accept(0x5202, tlv(1, 0, 2) + tlv(3, 1))
+        state.accept(0x5201, tlv(0x0d, 0, 2))
+        assertNull(state.currentApple()!!.distanceMeters)
+        state.accept(0x5202, tlv(1, 0, 2) + tlv(4, *utf8z("人民大街")))
+        state.accept(0x5201, tlv(0x0a, 0, 0, 0, 0))
+        assertEquals("人民大街", state.currentApple()!!.road)
+        assertEquals(0, state.currentApple()!!.distanceMeters)
+        state.accept(0x5202, tlv(1, 0, 2) + tlv(3, 3))
+        assertEquals("", state.currentApple()!!.road)
+    }
+
+    @Test fun missingNumbersCannotAppearAsHugeDistancesOrDates() {
+        val state = populatedState()
+        val missing = IntArray(8) { 255 }
+        state.accept(0x5201, tlv(0x05, *missing) + tlv(0x06, *missing) +
+            tlv(0x07, 255, 255, 255, 255) + tlv(0x0a, 255, 255, 255, 255))
+        val arrow = state.currentApple()!!
+        assertNull(arrow.distanceMeters)
+        assertNull(arrow.remainingMeters)
+        assertNull(arrow.remainingSeconds)
+        assertNull(arrow.arrivalEpochSeconds)
+    }
+
     @Test
     fun `combines maneuver and route updates`() {
         val state = BydHudRouteState()

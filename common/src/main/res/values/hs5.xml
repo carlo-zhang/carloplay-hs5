@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="projection_theme">Projection theme</string>
+    <string name="projection_theme_hint">Choose a main display colour preset. Use Picture adjustments to fine-tune it live. Day and night mode is separate.</string>
+    <string name="projection_classic">Original</string>
+    <string name="projection_blue">Glacier</string>
+    <string name="projection_day">Daylight</string>
+    <string name="projection_soft">Dusk</string>
+    <string name="projection_restore_custom">Restore custom</string>
+    <string name="projection_custom">Custom</string>
+    <string name="turn_card_remaining">%1$s left</string>
+    <string name="hs5_navigation_details">Map with navigation details</string>
+    <string name="hs5_navigation_hint">Choose “Map with navigation details” to see the next turn, road, remaining distance and arrival time when provided by the iPhone. The card hides when guidance ends.</string>
+    <string name="hs5_navigation_position">Navigation card position</string>
+    <string name="hs5_navigation_move_hint">Only the navigation card moves. Keep the factory speed and warning displays clear. Adjust the position while parked.</string>
+    <string name="hs5_navigation_preview">Navigation card placement preview</string>
+    <string name="hs5_navigation_reset">Reset navigation card</string>
+    <string name="hs5_nav_left">Left</string>
+    <string name="hs5_nav_middle">Centre</string>
+    <string name="hs5_nav_right">Right</string>
+    <string name="hs5_navigation_unavailable">This CarPlay view may not be available in every navigation app.</string>
+    <string name="hs5_preview_road">Lake Road</string>
+    <string name="hs5_preview_title">Position preview</string>
+</resources>

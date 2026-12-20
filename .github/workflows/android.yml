@@ -40,6 +40,16 @@ jobs:
           --tests com.shilapi.xcertplay.airplay.VideoInCarTest
           --tests com.shilapi.xcertplay.media.AudioTrackAttributesCompatibilityTest
           --tests com.shilapi.xcertplay.media.LegacyAudioFallbackTest
+          --tests com.shilapi.xcertplay.hud.HongqiAmbientModeTest
+          --tests com.shilapi.xcertplay.media.MusicActivityTest
+          --tests com.shilapi.xcertplay.hud.HongqiExteriorLightTest
+          --tests com.shilapi.xcertplay.airplay.CarPlayClusterDisplayTest
+          --tests com.shilapi.xcertplay.airplay.ClusterTurnCardOverlayTest
+          --tests com.shilapi.xcertplay.hud.BydHudRouteStateTest
+          --tests com.shilapi.xcertplay.hud.BydClusterFrameTest
+          --tests com.shilapi.xcertplay.hud.ClusterTurnGuidanceTest
+          --tests com.shilapi.xcertplay.hud.ClusterTurnOverlayExpiryTest
+          --tests com.shilapi.xcertplay.glance.CarPlayGlanceTest
           --tests com.shilapi.xcertplay.media.MusicPacketOrderTest
           --tests com.shilapi.xcertplay.media.MusicBufferPolicyTest
           --tests com.shilapi.xcertplay.media.MusicPlaybackClockTest
@@ -48,6 +58,14 @@ jobs:
           --tests com.shilapi.xcertplay.media.MediaAudioBufferTest
           --tests com.shilapi.xcertplay.media.AudioBufferProgressTest
           :common:testDebugUnitTest
+          --tests com.shilapi.xcertplay.CarPlayPictureTest
+          --tests com.shilapi.xcertplay.LivePictureTest
+          --tests com.shilapi.xcertplay.ProjectionThemeTest
+          --tests com.shilapi.xcertplay.ClusterTurnCardViewTest
+          --tests com.shilapi.xcertplay.ClusterSafeAreaPersistenceTest
+          --tests com.shilapi.xcertplay.CarPlayNightModeControllerTest
+          --tests com.shilapi.xcertplay.CarPlayNightModePersistenceTest
+          --tests com.shilapi.xcertplay.CarPlayHostThemeDiagnosticsTest
           --tests com.shilapi.xcertplay.DiagnosticLogFilterTest
           --tests com.shilapi.xcertplay.DiagnosticReportPagesTest
           --tests com.shilapi.xcertplay.DiagnosticRedactorTest

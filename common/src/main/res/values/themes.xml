@@ -8,6 +8,28 @@
         <item name="android:windowBackground">#0C111B</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
+    <style name="Theme.Hs5" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#1261BB</item>
+        <item name="android:colorControlActivated">#1261BB</item>
+        <item name="android:colorButtonNormal">#E5F1FF</item>
+        <item name="android:textColorPrimary">#122C4A</item>
+        <item name="android:textColorSecondary">#506883</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:navigationBarColor">#F1F7FF</item>
+        <item name="android:statusBarColor">#F1F7FF</item>
+        <item name="android:windowBackground">#F1F7FF</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:alertDialogTheme">@style/Theme.Hs5Dialog</item>
+    </style>
+    <style name="Theme.Hs5Dialog" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#1261BB</item>
+        <item name="android:colorControlActivated">#1261BB</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#122C4A</item>
+        <item name="android:textColorSecondary">#506883</item>
+    </style>
     <style name="Theme.AdbCluster" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>

@@ -6,6 +6,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.view.TextureView
+import com.shilapi.xcertplay.host.R
 
 /** Pixel adjustments for CarPlay video textures, not Android or OEM UI. */
 internal object CarPlayPicture {
@@ -14,6 +15,35 @@ internal object CarPlayPicture {
     const val SATURATION = "saturation"
     const val WARMTH = "warmth"
     val keys = listOf(BRIGHTNESS, CONTRAST, SATURATION, WARMTH)
+    /** A preset is a single edit to the existing controls. Never replace saved adjustments at startup. */
+    enum class Theme(val label: Int, val values: List<Int>, val sky: Int, val ridge: Int, val ink: Int) {
+        ORIGINAL(R.string.projection_classic, listOf(0, 100, 100, 0), 0xFFEAF4FF.toInt(), 0xFF96C7F9.toInt(), 0xFF1261BB.toInt()),
+        GLACIER(R.string.projection_blue, listOf(1, 104, 103, -23), 0xFFD5F6FF.toInt(), 0xFF59C5EA.toInt(), 0xFF006D99.toInt()),
+        DAYLIGHT(R.string.projection_day, listOf(4, 108, 110, 4), 0xFFFFF0CD.toInt(), 0xFFFFC26A.toInt(), 0xFF995011.toInt()),
+        DUSK(R.string.projection_soft, listOf(-6, 94, 91, 24), 0xFF152742.toInt(), 0xFF375985.toInt(), 0xFF95C9FF.toInt()),
+    }
+
+    fun theme(prefs: SharedPreferences): Theme? {
+        val levels = keys.map { value(prefs, it) }
+        return Theme.entries.firstOrNull { it.values == levels }
+    }
+
+    fun hasCustom(prefs: SharedPreferences) = keys.all { prefs.contains("custom_$it") }
+
+    fun select(prefs: SharedPreferences, preset: Theme) {
+        val editor = prefs.edit()
+        if (theme(prefs) == null) keys.forEach { editor.putInt("custom_$it", value(prefs, it)) }
+        keys.forEachIndexed { i, key -> editor.putInt(key, preset.values[i]) }
+        editor.apply()
+    }
+
+    fun restoreCustom(prefs: SharedPreferences) {
+        if (!hasCustom(prefs)) return
+        val editor = prefs.edit()
+        keys.forEach { editor.putInt(it, prefs.getInt("custom_$it", defaultValue(it)).coerceIn(range(it))) }
+        editor.apply()
+    }
+
     private val previewListeners = mutableSetOf<() -> Unit>()
     private var originalPreview = false
 
@@ -28,7 +58,13 @@ internal object CarPlayPicture {
         private val prefs = preferences(view.context)
         private val update: () -> Unit = { if (!closed) apply(view, prefs) }
         private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> handler.post { update() } }
+        private val refresh = Runnable { update() }
+        private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key in keys) {
+                handler.removeCallbacks(refresh)
+                handler.post(refresh)
+            }
+        }
         init {
             prefs.registerOnSharedPreferenceChangeListener(listener)
             previewListeners.add(update)
@@ -36,6 +72,7 @@ internal object CarPlayPicture {
         }
         override fun close() {
             closed = true
+            handler.removeCallbacks(refresh)
             prefs.unregisterOnSharedPreferenceChangeListener(listener)
             previewListeners.remove(update)
         }
@@ -45,10 +82,7 @@ internal object CarPlayPicture {
         context.getSharedPreferences("carplay_picture", Context.MODE_PRIVATE)
 
     fun reset(prefs: SharedPreferences) {
-        // clear() does not notify listeners on Android 10. Explicit values update live views.
-        val editor = prefs.edit()
-        keys.forEach { editor.putInt(it, defaultValue(it)) }
-        editor.apply()
+        select(prefs, Theme.ORIGINAL)
     }
 
     fun defaultValue(key: String): Int = if (key == CONTRAST || key == SATURATION) 100 else 0
